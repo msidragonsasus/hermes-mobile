@@ -343,7 +343,15 @@ class DashboardRpcTransport :
         scope: ConnectionScope,
         savedSessionId: String,
     ): SubmissionResult<SessionRef> =
-        execute(scope, WsMethods.SESSION_RESUME, mapOf("session_id" to savedSessionId, "omit_messages" to true)) {
+        execute(
+            scope,
+            WsMethods.SESSION_RESUME,
+            mapOf(
+                "session_id" to savedSessionId,
+                "omit_messages" to true,
+                "source" to WsMethods.CLIENT_SESSION_SOURCE,
+            ),
+        ) {
             it.string("session_id")?.takeIf(String::isNotBlank)?.let { runtime -> SessionRef(runtime, savedSessionId) }
         }
 

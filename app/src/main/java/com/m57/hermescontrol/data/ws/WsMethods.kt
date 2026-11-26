@@ -9,6 +9,13 @@ object WsMethods {
     const val SESSION_HISTORY = "session.history"
     const val SESSION_RESUME = "session.resume"
     const val SESSION_CREATE = "session.create"
+
+    /**
+     * Session source sent on create AND resume. The gateway picks the agent's platform hint from
+     * the request's `source` (not the stored row), so a resume without it falls back to "tui",
+     * whose hint tells the model MEDIA: files are not delivered. Mobile renders MEDIA: like Desktop.
+     */
+    const val CLIENT_SESSION_SOURCE = "desktop"
     const val SESSION_INTERRUPT = "session.interrupt"
     const val SESSION_REDIRECT = "session.redirect"
     const val SESSION_STEER = "session.steer"

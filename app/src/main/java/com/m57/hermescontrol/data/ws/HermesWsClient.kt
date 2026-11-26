@@ -1068,7 +1068,11 @@ object HermesWsClient {
         requestFixedScope(
             scope,
             WsMethods.SESSION_RESUME,
-            mapOf("session_id" to savedSessionId, "omit_messages" to true),
+            mapOf(
+                "session_id" to savedSessionId,
+                "omit_messages" to true,
+                "source" to WsMethods.CLIENT_SESSION_SOURCE,
+            ),
             REQUEST_TIMEOUT_MS,
         ).await()
 
