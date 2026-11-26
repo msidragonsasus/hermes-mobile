@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bot_screen_title">画面</string>
+    <string name="bot_screen_live_title">%1$sの画面</string>
+    <string name="bot_screen_checking">画面の状態を確認中…</string>
+    <string name="bot_screen_connecting">画面に接続中…</string>
+    <string name="bot_screen_live">配信中</string>
+    <string name="bot_screen_off">画面は停止中です</string>
+    <string name="bot_screen_preview_hidden">操作中のユーザーがいるため、プレビューを非表示にしています</string>
+    <string name="bot_screen_thumbnail">ボットの画面プレビュー</string>
+    <string name="bot_screen_start">画面を起動</string>
+    <string name="bot_screen_starting">画面を起動中…</string>
+    <string name="bot_screen_open_live">ライブ画面を開く</string>
+    <string name="bot_screen_packages_missing">画面に必要なパッケージが未インストールです</string>
+    <string name="bot_screen_install_help">画面に必要なパッケージをインストールするには、ゲートウェイが動作している端末で次のコマンドを実行してください。</string>
+    <string name="bot_screen_install_help_unavailable">ゲートウェイの管理者に、Hermes が使う TigerVNC と Xfce のセットアップを依頼してください。</string>
+    <string name="bot_screen_install_command">画面のインストールコマンド</string>
+    <string name="bot_screen_unsupported">このホストでは画面を利用できません</string>
+    <string name="bot_screen_update_needed">画面を使うには、ボットのホスト上の Hermes を更新してください</string>
+    <string name="bot_screen_start_blocked">現在、ホストで画面を起動できません</string>
+    <string name="bot_screen_sandbox_setup">画面を起動するには、Hermes Desktop でサンドボックスイメージの設定を完了してください。</string>
+    <string name="bot_screen_gateway_unreachable">ボットのゲートウェイに接続できません</string>
+    <string name="bot_screen_request_failed">ゲートウェイで画面の操作を完了できませんでした</string>
+    <string name="bot_screen_protocol_failed">ゲートウェイから無効な応答がありました</string>
+    <string name="bot_screen_bot_control">ボットが操作中</string>
+    <string name="bot_screen_you_control">あなたが操作中</string>
+    <string name="bot_screen_other_control">別のユーザーが操作中</string>
+    <string name="bot_screen_control_unknown">操作権を確認中…</string>
+    <string name="bot_screen_take_over">操作を引き継ぐ</string>
+    <string name="bot_screen_hand_back">ボットに操作を戻す</string>
+    <string name="bot_screen_force_hand_back">操作権を強制的に戻す</string>
+    <string name="bot_screen_force_confirmation">別のユーザーが操作を終えている場合は、操作権をボットに戻せます。そのユーザーはすぐに操作できなくなります。</string>
+    <string name="bot_screen_reconnect">再接続</string>
+    <string name="bot_screen_keyboard">キーボードを表示</string>
+    <string name="bot_screen_lost">画面の配信が終了しました</string>
+    <string name="bot_screen_control_taken">別のユーザーが操作を引き継いだため、配信が切断されました</string>
+    <string name="bot_screen_ticket_expired">画面へのアクセスを更新できませんでした</string>
+    <string name="bot_screen_not_allowed">ゲートウェイが画面へのアクセスを拒否しました</string>
+</resources>

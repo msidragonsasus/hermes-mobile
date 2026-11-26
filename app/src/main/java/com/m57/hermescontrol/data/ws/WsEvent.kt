@@ -4,6 +4,12 @@ import com.m57.hermescontrol.ui.chat.TodoItem
 
 /** Parsed WebSocket events emitted by [HermesWsClient]. */
 sealed class WsEvent {
+    internal data class DisplayChanged(
+        val profileKey: String?,
+        val status: DisplayStatus? = null,
+        val lease: DisplayLease? = null,
+    ) : WsEvent()
+
     data class VaultRequest(
         val request: VaultPromptRequest,
     ) : WsEvent()

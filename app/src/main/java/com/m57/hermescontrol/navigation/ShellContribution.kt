@@ -1,5 +1,7 @@
 package com.m57.hermescontrol.navigation
 
+import com.m57.hermescontrol.BotScreenKey
+
 /** Chat retains its original contribution and content identity. */
 class ShellContribution : AppContribution {
     override val id = "personal-ai.shell"
@@ -47,6 +49,7 @@ class ShellContribution : AppContribution {
                 com.m57.hermescontrol.agents.BotSettingsKey::class,
                 1009,
             ),
+            DestinationMetadata("shell.agent.bot-screen", "shell/agent/bot-screen", BotScreenKey::class, 1014),
             DestinationMetadata(
                 "shell.agent.bot-defaults",
                 "shell/agent/bot-defaults",

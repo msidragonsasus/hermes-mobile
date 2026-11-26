@@ -72,6 +72,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.m57.hermescontrol.NavigationController
 import com.m57.hermescontrol.R
+import com.m57.hermescontrol.botscreen.BotScreenPreviewRow
 import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.data.model.BotAvatarMeta
 import com.m57.hermescontrol.data.model.ConfigUpdateRequest
@@ -914,6 +915,7 @@ internal fun BotDetailScreen(
 
                     item("work") {
                         BotSettingsGroup(stringResource(R.string.specialist_detail_group_work)) {
+                            BotScreenPreviewRow(profileName)
                             BotSettingsRow(
                                 label = stringResource(R.string.specialist_detail_row_routines),
                                 icon = Icons.Outlined.Schedule,

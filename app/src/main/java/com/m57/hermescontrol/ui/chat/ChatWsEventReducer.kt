@@ -275,7 +275,7 @@ object ChatWsEventReducer {
             }
 
             // Change events (issue #784) are consumed by their screens' ViewModels
-            is WsEvent.ChangeEvent -> {
+            is WsEvent.ChangeEvent, is WsEvent.DisplayChanged -> {
                 ReducerResult(state = state, streamingState = streamingState)
             }
         }

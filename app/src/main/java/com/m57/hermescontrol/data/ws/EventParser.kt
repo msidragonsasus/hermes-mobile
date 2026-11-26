@@ -59,6 +59,24 @@ object EventParser {
         val sessionId = params["session_id"] as? String ?: payload?.get("session_id") as? String
 
         return when (eventType) {
+            "display.status", "display.install.done" -> {
+                val fields = if (eventType == "display.status") payload else payload?.get("status") as? Map<*, *>
+                val key = payload?.get("profile_key") as? String
+                WsEvent.DisplayChanged(key, fields?.let(DisplayStatus::parse)?.takeIf { it.profileKey == key })
+            }
+
+            "display.lease" -> {
+                WsEvent.DisplayChanged(
+                    payload?.get("profile_key") as? String,
+                    lease = DisplayLease.parse(payload?.get("lease")),
+                )
+            }
+
+            "display.install.log" -> {
+                // The mobile screen has no install console. Do not retain package-manager output.
+                WsEvent.DisplayChanged(payload?.get("profile_key") as? String)
+            }
+
             "request.cancel" -> {
                 val id = payload?.get("id") as? String
                 when {

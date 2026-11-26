@@ -119,10 +119,26 @@ object WsMethods {
     // explicit allowlist: unknown / new methods default to un-scoped,
     // which is safe — the server ignores an unrecognised `profile` key.
 
+    const val DISPLAY_STATUS = "display.status"
+    const val DISPLAY_THUMBNAIL = "display.thumbnail"
+    const val DISPLAY_START = "display.start"
+    const val DISPLAY_OBSERVE = "display.observe"
+    const val DISPLAY_LEASE_ACQUIRE = "display.lease.acquire"
+    const val DISPLAY_LEASE_RELEASE = "display.lease.release"
+
+    internal val DISPLAY_METHODS =
+        setOf(
+            DISPLAY_STATUS,
+            DISPLAY_THUMBNAIL,
+            DISPLAY_START,
+            DISPLAY_OBSERVE,
+            DISPLAY_LEASE_ACQUIRE,
+            DISPLAY_LEASE_RELEASE,
+        )
+
     /**
      * Methods whose server handler reads `params["profile"]` to resolve the
-     * correct per-profile data.  Used by [WsProfileParams] to decide which
-     * RPCs get the active profile injected automatically.
+     * correct per-profile data. Used by [WsProfileParams].
      */
     val PROFILE_SCOPED_METHODS: Set<String> =
         setOf(
@@ -151,5 +167,5 @@ object WsMethods {
             "pet.thumb", // line 1612
             "pet.disable", // line 1647
             "pet.scale", // line 1661
-        )
+        ) + DISPLAY_METHODS
 }

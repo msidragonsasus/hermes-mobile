@@ -1,0 +1,9 @@
+@novnc/novnc 1.7.0
+https://github.com/novnc/noVNC/tree/v1.7.0
+https://registry.npmjs.org/@novnc/novnc/-/novnc-1.7.0.tgz
+
+The JavaScript modules reachable from core/rfb.js are bundled unmodified.
+AUTHORS, LICENSE.txt, the applicable license texts in docs/, and
+vendor/pako/LICENSE accompany the upstream files.
+
+index.html, viewer.css and viewer.js are the Hermes Mobile adapter.

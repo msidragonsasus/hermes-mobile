@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bot_screen_title">Screen</string>
+    <string name="bot_screen_live_title">%1$s · Screen</string>
+    <string name="bot_screen_checking">Checking the screen…</string>
+    <string name="bot_screen_connecting">Connecting to the screen…</string>
+    <string name="bot_screen_live">Live</string>
+    <string name="bot_screen_off">Screen is off</string>
+    <string name="bot_screen_preview_hidden">Preview hidden while someone has control</string>
+    <string name="bot_screen_thumbnail">Bot screen preview</string>
+    <string name="bot_screen_start">Start screen</string>
+    <string name="bot_screen_starting">Starting screen…</string>
+    <string name="bot_screen_open_live">Open live</string>
+    <string name="bot_screen_packages_missing">Screen packages are missing</string>
+    <string name="bot_screen_install_help">Run this command on the gateway host to install the packages needed for the screen.</string>
+    <string name="bot_screen_install_help_unavailable">Ask the gateway host administrator to set up TigerVNC and Xfce for Hermes.</string>
+    <string name="bot_screen_install_command">Screen installation command</string>
+    <string name="bot_screen_unsupported">Screen is unavailable on this host</string>
+    <string name="bot_screen_update_needed">Screen needs a newer Hermes on the bot’s host</string>
+    <string name="bot_screen_start_blocked">The host cannot start the screen right now</string>
+    <string name="bot_screen_sandbox_setup">Finish setting up the sandbox image in Hermes Desktop to start the screen.</string>
+    <string name="bot_screen_gateway_unreachable">Could not reach the bot’s gateway</string>
+    <string name="bot_screen_request_failed">The gateway could not complete the screen request</string>
+    <string name="bot_screen_protocol_failed">The gateway returned an invalid screen response</string>
+    <string name="bot_screen_bot_control">Bot is in control</string>
+    <string name="bot_screen_you_control">You are in control</string>
+    <string name="bot_screen_other_control">Another viewer is in control</string>
+    <string name="bot_screen_control_unknown">Checking who is in control…</string>
+    <string name="bot_screen_take_over">Take over</string>
+    <string name="bot_screen_hand_back">Hand back</string>
+    <string name="bot_screen_force_hand_back">Force hand-back</string>
+    <string name="bot_screen_force_confirmation">If the other viewer has left, you can return control to the bot. The other viewer will lose control immediately.</string>
+    <string name="bot_screen_reconnect">Reconnect</string>
+    <string name="bot_screen_keyboard">Show keyboard</string>
+    <string name="bot_screen_lost">Screen stream ended</string>
+    <string name="bot_screen_control_taken">The screen stream ended when another viewer took control</string>
+    <string name="bot_screen_ticket_expired">Could not refresh access to the screen</string>
+    <string name="bot_screen_not_allowed">The gateway denied access to the screen</string>
+</resources>

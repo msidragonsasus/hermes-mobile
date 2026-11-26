@@ -145,6 +145,10 @@ private fun appEntryProvider(
         com.m57.hermescontrol.agents
             .BotDetailScreen(profileName = it.profileName)
     }
+    entry<BotScreenKey> {
+        com.m57.hermescontrol.botscreen
+            .BotLiveScreen(profile = it.profileName)
+    }
     entry<com.m57.hermescontrol.agents.ChatSettingsKey> {
         UnifiedSettingsScreen(onBack = { NavigationController.goBack() })
     }

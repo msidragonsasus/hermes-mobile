@@ -9,6 +9,7 @@ import com.m57.hermescontrol.data.remote.CookieManager
 import com.m57.hermescontrol.data.remote.DashboardSessionTokenRefresher
 import com.m57.hermescontrol.data.remote.NetworkMonitor
 import com.m57.hermescontrol.data.remote.OkHttpProvider
+import com.m57.hermescontrol.data.remote.ServerEndpoint
 import com.m57.hermescontrol.data.session.ActiveSessionHolder
 import com.m57.hermescontrol.domain.hermes.ConnectionScope
 import com.m57.hermescontrol.domain.hermes.KNOWN_APPROVAL_CHOICES
@@ -68,6 +69,7 @@ enum class ConnectionStatus {
  */
 object HermesWsClient {
     private const val TAG = "HermesWsClient"
+    private const val DISPLAY_RPC_PREFIX = "mobile-display-"
 
     // ── Backoff settings ─────────────────────────────────────────────────
 
@@ -1075,18 +1077,24 @@ object HermesWsClient {
         method: String,
         params: Map<String, Any>,
         timeoutMs: Long,
+        displayConnection: DisplayConnection? = null,
     ): CompletableDeferred<Any?> =
         synchronized(outboundLock) {
             val result = CompletableDeferred<Any?>()
-            if (!matchesCurrentScope(scope) || !connected.get()) {
+            if (!matchesCurrentScope(scope) || !connected.get() ||
+                (displayConnection != null && displayEndpoint(displayConnection) == null)
+            ) {
                 result.completeExceptionally(HermesRpcException("Connection scope unavailable"))
                 return@synchronized result
             }
-            val id = requestId.incrementAndGet().toString()
+            val sequence = requestId.incrementAndGet()
+            val id = if (displayConnection == null) sequence.toString() else "$DISPLAY_RPC_PREFIX$sequence"
             val fixedParams =
                 params.toMutableMap().apply {
-                    remove("profile")
-                    scope.serverProfileId?.let { put("profile", it) }
+                    if (displayConnection == null) {
+                        remove("profile")
+                        scope.serverProfileId?.let { put("profile", it) }
+                    }
                 }
             val request =
                 JsonRpcRequest(
@@ -1124,6 +1132,27 @@ object HermesWsClient {
                     }
             }
             result
+        }
+
+    internal fun requestDisplay(
+        connection: DisplayConnection,
+        method: String,
+        params: Map<String, Any>,
+    ): CompletableDeferred<Any?> {
+        require(method in WsMethods.DISPLAY_METHODS && (params["profile"] as? String)?.isNotBlank() == true)
+        return requestFixedScope(connection.scope, method, params, 20_000L, displayConnection = connection)
+    }
+
+    internal fun displayEndpoint(connection: DisplayConnection): ServerEndpoint? =
+        synchronized(outboundLock) {
+            if (connection.authenticationEpoch % 2 != 0L ||
+                AuthManager.connectionEpoch.value != connection.authenticationEpoch ||
+                !matchesCurrentScope(connection.scope) || !connected.get()
+            ) {
+                return@synchronized null
+            }
+            val baseUrl = connectionBaseUrl ?: return@synchronized null
+            runCatching { ServerEndpoint.parseForBuild(baseUrl) }.getOrNull()
         }
 
     fun matchesCurrentScope(scope: ConnectionScope): Boolean =
@@ -2003,6 +2032,16 @@ object HermesWsClient {
                     // This preserves integer/float type fidelity needed by callers
                     // that re-deserialize the result into typed data classes.
                     val rpcId = rpc.id
+                    if (rpcId?.startsWith(DISPLAY_RPC_PREFIX) == true) {
+                        // Observe replies contain a private ticket and viewer ID. Only the waiter
+                        // may see them, including when a late reply has no waiter anymore.
+                        resolvePending(
+                            rpcId,
+                            rpc.result,
+                            rpc.error?.let { JsonRpcError(it.code, "Display request failed") },
+                        )
+                        return
+                    }
                     handledByScopedWrite = rpcId != null && pendingCalls[rpcId]?.writeScope != null
                     if (rpcId != null && rpc.error == null && rpc.result != null) {
                         synchronized(outboundLock) { pendingPromptSubmits.remove(rpcId) }
