@@ -8,6 +8,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -17,6 +18,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
+import java.lang.ref.WeakReference
 import java.util.UUID
 
 /** The phone observes work; leaving the screen never cancels a server run. */
@@ -41,6 +43,7 @@ class CareerCoachViewModel(
     private var localReady = false
     private var lastStoreKey: String? = null
     private var lastStoreGeneration = 0L
+    private var persistedSnapshot = WeakReference<CareerCoachSnapshot>(null)
     private val initialStoreGeneration = CareerCoachStorage.generation(storageKey)
     private val storageWriter = UUID.randomUUID().toString()
 
@@ -59,6 +62,7 @@ class CareerCoachViewModel(
                         store.local.coach().also {
                             lastStoreKey = store.key
                             lastStoreGeneration = CareerCoachStorage.generation(store.key)
+                            persistedSnapshot = WeakReference(it?.snapshot)
                         }
                     }
                 localReady = true
@@ -175,14 +179,15 @@ class CareerCoachViewModel(
     }
 
     fun observe(enabled: Boolean) {
+        if (enabled && polling?.isActive == true) return
         polling?.cancel()
         polling = null
         if (!enabled) return
         polling =
             viewModelScope.launch {
-                while (!state.value.initialized) delay(50)
+                state.first { it.initialized }
                 refresh()
-                while (state.value.loading) delay(50)
+                state.first { !it.loading }
                 while (true) {
                     delay(if (state.value.stale) 10000 else 2500)
                     if (!state.value.loading) poll()
@@ -583,10 +588,11 @@ class CareerCoachViewModel(
                 ) {
                     "別の画面で相談の下書きを引き継ぎました。相談一覧から開き直してください。入力は保持しています。"
                 }
+                val snapshot = current.snapshot?.takeUnless { it.thread_id.startsWith("draft:") }
+                val snapshotToSave = snapshot.takeUnless { store.key == lastStoreKey && it === persistedSnapshot.get() }
                 store.local.saveCoach(
                     CareerCoachCache(
-                        current.snapshot?.takeUnless { it.thread_id.startsWith("draft:") }
-                            ?: store.local.coach()?.snapshot,
+                        snapshotToSave,
                         current.draft,
                         current.target,
                         current.pending,
@@ -597,6 +603,11 @@ class CareerCoachViewModel(
                         historyExpanded = current.historyExpanded,
                     ),
                 )
+                if (store.key != lastStoreKey ||
+                    snapshotToSave != null
+                ) {
+                    persistedSnapshot = WeakReference(snapshotToSave)
+                }
                 if (store.key != lastStoreKey) CareerCoachStorage.editing(lastStoreKey, storageWriter, false)
                 lastStoreKey = store.key
                 lastStoreGeneration = CareerCoachStorage.generation(store.key)

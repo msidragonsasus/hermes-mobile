@@ -7,9 +7,11 @@ import androidx.room3.RoomDatabase
 import androidx.room3.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
+import com.m57.hermescontrol.career.CareerBlob
+import com.m57.hermescontrol.career.CareerBlobDao
 import net.zetetic.database.sqlcipher.driver.SQLCipherDriver
 
-internal const val HERMES_DATABASE_VERSION = 9
+internal const val HERMES_DATABASE_VERSION = 10
 
 @Database(
     entities = [
@@ -19,8 +21,9 @@ internal const val HERMES_DATABASE_VERSION = 9
         com.m57.hermescontrol.home.HomeRow::class,
         com.m57.hermescontrol.home.HomeRead::class,
         com.m57.hermescontrol.home.HomeProviderRow::class,
+        CareerBlob::class,
     ],
-    version = 9,
+    version = HERMES_DATABASE_VERSION,
     exportSchema = true,
 )
 abstract class HermesDatabase : RoomDatabase() {
@@ -29,6 +32,8 @@ abstract class HermesDatabase : RoomDatabase() {
     abstract fun outgoingDraftDao(): OutgoingDraftDao
 
     abstract fun homeDao(): com.m57.hermescontrol.home.HomeDao
+
+    abstract fun careerBlobDao(): CareerBlobDao
 
     companion object {
         @Volatile
@@ -121,6 +126,17 @@ abstract class HermesDatabase : RoomDatabase() {
                 }
             }
 
+        val MIGRATION_9_10: Migration =
+            object : Migration(9, 10) {
+                override suspend fun migrate(connection: SQLiteConnection) {
+                    connection.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `career_blobs` " +
+                            "(`key` TEXT NOT NULL, `payload` TEXT NOT NULL, `cacheBytes` INTEGER, " +
+                            "`writtenAt` INTEGER NOT NULL, PRIMARY KEY(`key`))",
+                    )
+                }
+            }
+
         fun get(context: Context): HermesDatabase =
             instance ?: synchronized(this) {
                 instance?.let { return@synchronized it }
@@ -150,7 +166,7 @@ abstract class HermesDatabase : RoomDatabase() {
             if (DatabaseProtection.inspect(file)) {
                 driver.open(file.path).use { connection ->
                     connection.prepare("PRAGMA user_version").use { statement ->
-                        if (!statement.step() || statement.getLong(0) !in 2L..9L) {
+                        if (!statement.step() || statement.getLong(0) !in 2L..HERMES_DATABASE_VERSION.toLong()) {
                             throw StorageUnavailableException(StorageFailure.OPEN_OR_MIGRATION_FAILED)
                         }
                     }
@@ -170,6 +186,7 @@ abstract class HermesDatabase : RoomDatabase() {
                     MIGRATION_6_7,
                     MIGRATION_7_8,
                     MIGRATION_8_9,
+                    MIGRATION_9_10,
                 ).build()
         }
 

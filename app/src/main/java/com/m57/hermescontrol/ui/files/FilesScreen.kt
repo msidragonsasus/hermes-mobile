@@ -89,14 +89,7 @@ fun FilesScreen(
                 val fileName =
                     uri.lastPathSegment?.substringAfterLast("/")?.takeIf { it.isNotBlank() }
                         ?: "upload.bin"
-                val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        viewModel.uploadFile(fileName, stream.readBytes(), mimeType)
-                    }
-                }.onFailure {
-                    viewModel.showToast("Could not read selected file: ${it.message}")
-                }
+                viewModel.uploadFile(fileName, context.applicationContext.contentResolver, uri)
             },
         )
 

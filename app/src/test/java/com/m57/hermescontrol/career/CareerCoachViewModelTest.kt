@@ -69,12 +69,29 @@ class CareerCoachViewModelTest {
     }
 
     @Test
+    fun editingADraftDoesNotReloadOrRewriteItsUnchangedServerSnapshot() =
+        runTest(dispatcher) {
+            val snapshot = CareerCoachSnapshot(cursor = 33)
+            coEvery { local.coach() } returns CareerCoachCache(snapshot = snapshot)
+            val model = CareerCoachViewModel(repository, local)
+            advanceUntilIdle()
+            model.changeDraft("入力中")
+            advanceUntilIdle()
+
+            assertEquals(snapshot, model.state.value.snapshot)
+            coVerify(exactly = 1) { local.coach() }
+            coVerify { local.saveCoach(match { it.draft == "入力中" && it.snapshot == null }) }
+            coVerify(exactly = 0) { local.saveCoach(match { it.snapshot != null }) }
+        }
+
+    @Test
     fun answerContextSurvivesRecreationAndDoesNotOverwriteAnotherQuestionDraft() =
         runTest(dispatcher) {
             var cache: CareerCoachCache? = null
             coEvery { local.coach() } answers { cache }
             coEvery { local.saveCoach(any()) } answers {
-                cache = firstArg()
+                val next = firstArg<CareerCoachCache>()
+                cache = next.copy(snapshot = next.snapshot ?: cache?.snapshot)
                 Unit
             }
             val context =
@@ -410,7 +427,8 @@ class CareerCoachViewModelTest {
             var cache: CareerCoachCache? = null
             coEvery { local.coach() } answers { cache }
             coEvery { local.saveCoach(any()) } answers {
-                cache = firstArg()
+                val next = firstArg<CareerCoachCache>()
+                cache = next.copy(snapshot = next.snapshot ?: cache?.snapshot)
                 Unit
             }
             coEvery { repository.conversation(null) } returns page(81, 160, before = 81)

@@ -212,6 +212,7 @@ dependencies {
 
     // Encrypted storage
     implementation(libs.androidx.security.crypto)
+    implementation(libs.tink.android)
     implementation(libs.androidx.datastore)
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services.auth)

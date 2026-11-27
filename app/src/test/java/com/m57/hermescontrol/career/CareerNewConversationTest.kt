@@ -66,12 +66,14 @@ class CareerNewConversationTest {
         values["registry/" + entry.registryKey] = Json.encodeToString(entry)
         coEvery { draft.coach() } answers { draftCache }
         coEvery { draft.saveCoach(any()) } answers {
-            draftCache = firstArg()
+            val next = firstArg<CareerCoachCache>()
+            draftCache = next.copy(snapshot = next.snapshot ?: draftCache?.snapshot)
             Unit
         }
         coEvery { actual.coach() } answers { actualCache }
         coEvery { actual.saveCoach(any()) } answers {
-            actualCache = firstArg()
+            val next = firstArg<CareerCoachCache>()
+            actualCache = next.copy(snapshot = next.snapshot ?: actualCache?.snapshot)
             Unit
         }
         coEvery { remote.capabilities(any()) } returns capabilities

@@ -24,6 +24,7 @@ import net.zetetic.database.sqlcipher.driver.SQLCipherDriver
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -129,7 +130,7 @@ class DatabasePreservationTest {
                         "VALUES ('target','session',11,17,'SYNTHETIC_PRIVATE_transcript')",
                 )
             }
-            repeat(2) {
+            repeat(2) { reopen ->
                 val database = HermesDatabase.build(context, file.path, SQLCipherDriver(key, null, null))
                 try {
                     assertEquals(
@@ -140,6 +141,13 @@ class DatabasePreservationTest {
                             .single()
                             .content,
                     )
+                    val career = database.careerBlobDao()
+                    if (reopen == 0) {
+                        assertNull(career.read("fixture-scope/pending"))
+                        career.write("fixture-scope/pending", "synthetic-pending", cacheBytes = null, writtenAt = 0)
+                    } else {
+                        assertEquals("synthetic-pending", career.read("fixture-scope/pending"))
+                    }
                 } finally {
                     database.close()
                 }
@@ -147,7 +155,7 @@ class DatabasePreservationTest {
             SQLCipherDriver(key, null, null).open(file.path).use { connection ->
                 connection.prepare("PRAGMA user_version").use {
                     assertTrue(it.step())
-                    assertEquals(9L, it.getLong(0))
+                    assertEquals(HERMES_DATABASE_VERSION.toLong(), it.getLong(0))
                 }
                 connection.prepare("SELECT write_epoch,revision,payload FROM chat_transcript_state").use {
                     assertTrue(it.step())

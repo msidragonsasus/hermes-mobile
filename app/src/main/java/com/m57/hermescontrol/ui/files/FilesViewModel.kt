@@ -1,5 +1,7 @@
 package com.m57.hermescontrol.ui.files
 
+import android.content.ContentResolver
+import android.net.Uri
 import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -19,9 +21,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
+import okio.source
+import java.io.IOException
+import java.io.InputStream
 
 data class FilesUiState(
     val currentPath: String = "",
@@ -157,24 +165,24 @@ class FilesViewModel :
     // ── Upload (streaming multipart) ──────────────────────────────────────
     fun uploadFile(
         fileName: String,
-        bytes: ByteArray,
-        mimeType: String,
+        resolver: ContentResolver,
+        uri: Uri,
     ) {
         val base = _uiState.value.currentPath
         val target = if (base.isBlank()) fileName else "$base/$fileName"
         val pathBody = target.toRequestBody("text/plain".toMediaTypeOrNull())
         val overwriteBody = "true".toRequestBody("text/plain".toMediaTypeOrNull())
-        val part =
-            MultipartBody.Part.createFormData(
-                "file",
-                fileName,
-                bytes.toRequestBody(mimeType.toMediaTypeOrNull()),
-            )
         _uiState.update { it.copy(isUploading = true) }
         viewModelScope.launch {
             val result =
                 withContext(Dispatchers.IO) {
                     safeApiCall {
+                        val mime = resolver.getType(uri) ?: "application/octet-stream"
+                        val body =
+                            StreamUploadBody(mime.toMediaTypeOrNull()) {
+                                resolver.openInputStream(uri) ?: throw IOException("Could not open selected file")
+                            }
+                        val part = MultipartBody.Part.createFormData("file", fileName, body)
                         ApiClient.hermesApi.uploadManagedFileStream(pathBody, overwriteBody, part)
                     }
                 }
@@ -329,5 +337,17 @@ class FilesViewModel :
             crumbs.add(acc to part)
         }
         return crumbs
+    }
+}
+
+/** OkHttp owns the streaming write. Each network attempt opens and closes its own source. */
+internal class StreamUploadBody(
+    private val mime: MediaType?,
+    private val open: () -> InputStream,
+) : RequestBody() {
+    override fun contentType(): MediaType? = mime
+
+    override fun writeTo(sink: BufferedSink) {
+        open().source().use { sink.writeAll(it) }
     }
 }

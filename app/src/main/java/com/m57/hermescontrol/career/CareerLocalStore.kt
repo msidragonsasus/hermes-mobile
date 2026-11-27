@@ -1,8 +1,6 @@
 package com.m57.hermescontrol.career
 
 import android.content.Context
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKeys
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -27,23 +25,40 @@ class CareerLocalStore(
 ) {
     private val appContext = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true }
-    private val prefs by lazy {
-        EncryptedSharedPreferences.create(
-            "hermes_career_private",
-            MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC),
-            appContext,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
-    }
 
-    suspend fun uiValue(key: String): String? = withContext(Dispatchers.IO) { prefs.getString("$scope/ui/$key", null) }
+    private suspend fun storage(): CareerStorage = CareerStorage.get(appContext).prepare()
+
+    private suspend fun preferences() = storage().preferences
+
+    suspend fun uiValue(key: String): String? =
+        withContext(Dispatchers.IO) {
+            val scopedKey = "$scope/ui/$key"
+            val store = storage()
+            if (careerBlobKind(scopedKey) ==
+                null
+            ) {
+                store.preferences.getString(scopedKey, null)
+            } else {
+                store.read(scopedKey)
+            }
+        }
 
     suspend fun saveUiValue(
         key: String,
         value: String?,
     ) = withContext(Dispatchers.IO) {
-        check(prefs.edit().putString("$scope/ui/$key", value).commit()) { "端末に保存できません。入力は保持しています。" }
+        val scopedKey = "$scope/ui/$key"
+        val store = storage()
+        if (careerBlobKind(scopedKey) == null) {
+            check(
+                store.preferences
+                    .edit()
+                    .putString(scopedKey, value)
+                    .commit(),
+            ) { "端末に保存できません。入力は保持しています。" }
+        } else {
+            store.save(scopedKey, value)
+        }
     }
 
     internal suspend fun stageConversationDraft(
@@ -52,13 +67,16 @@ class CareerLocalStore(
         recoveryKey: String,
         recoveryEntries: List<CareerNewConversation>,
     ) = withContext(Dispatchers.IO) {
+        val store = storage()
+        store.saveCoach(
+            "$scope/thread/${entry.threadId}/coach",
+            json.encodeToString(CareerCoachCache(draft = draft)),
+            snapshot = null,
+        )
         check(
-            prefs
+            store.preferences
                 .edit()
-                .putString(
-                    "$scope/thread/${entry.threadId}/coach",
-                    json.encodeToString(CareerCoachCache(draft = draft)),
-                ).putString("$scope/ui/${entry.registryKey}", json.encodeToString(entry))
+                .putString("$scope/ui/${entry.registryKey}", json.encodeToString(entry))
                 .putString("$scope/ui/$recoveryKey", json.encodeToString(recoveryEntries))
                 .commit(),
         ) { "相談の下書きを端末に保存できません。" }
@@ -73,71 +91,60 @@ class CareerLocalStore(
                     .takeIf {
                         threadId.startsWith("offer:")
                     }?.let { "$scope/es-conversation:$it:" }
-            prefs.all.keys
-                .filter {
-                    it == mainKey ||
-                        (legacyPrefix != null && it.startsWith(legacyPrefix) && it.endsWith("/coach"))
-                }.any { key ->
-                    prefs.getString(key, null)?.let { json.decodeFromString<CareerCoachCache>(it).pending != null } ==
-                        true
-                }
+            val store = storage()
+
+            fun hasPending(raw: String?) =
+                raw?.let { json.decodeFromString<CareerCoachCache>(it).pending != null } == true
+            hasPending(store.read(mainKey)) ||
+                (legacyPrefix != null && store.coachKeys(legacyPrefix).any { hasPending(store.read(it)) })
         }
 
     suspend fun legacyDraftThreads(): List<String> =
         withContext(Dispatchers.IO) {
             val prefix = "$scope/thread/"
-            prefs.all.keys.filter { it.startsWith(prefix) && it.endsWith("/coach") }.mapNotNull { key ->
+            val store = storage()
+            store.coachKeys(prefix).mapNotNull { key ->
                 val id = key.removePrefix(prefix).removeSuffix("/coach")
                 if (!id.startsWith("company:") && !id.startsWith("offer:")) return@mapNotNull null
-                val cache = prefs.getString(key, null)?.let { json.decodeFromString<CareerCoachCache>(it) }
-                id.takeIf { cache?.draft?.isNotBlank() == true || cache?.pending != null }
+                val cache = store.read(key)?.let { json.decodeFromString<CareerCoachCache>(it) }
+                id.takeIf {
+                    cache?.draft?.isNotBlank() == true || cache?.pending != null ||
+                        !cache?.revisionDrafts.isNullOrEmpty()
+                }
             }
         }
 
     suspend fun pending(): CareerPendingOperation? =
         withContext(Dispatchers.IO) {
-            prefs.getString("$scope/pending", null)?.let { json.decodeFromString<CareerPendingOperation>(it) }
+            storage().read("$scope/pending")?.let { json.decodeFromString<CareerPendingOperation>(it) }
         }
 
     suspend fun savePending(value: CareerPendingOperation?) =
         withContext(Dispatchers.IO) {
-            val editor = prefs.edit()
-            if (value ==
-                null
-            ) {
-                editor.remove("$scope/pending")
-            } else {
-                editor.putString("$scope/pending", json.encodeToString(value))
-            }
-            check(editor.commit()) { "端末内に保存できません。操作は送信していません。" }
+            storage().save("$scope/pending", value?.let { json.encodeToString(it) })
         }
 
     suspend fun cache(value: CareerSnapshot) =
         withContext(Dispatchers.IO) {
-            check(prefs.edit().putString("$scope/cache", json.encodeToString(value)).commit()) { "キャッシュを保存できません。" }
+            storage().save("$scope/cache", json.encodeToString(value))
         }
 
     suspend fun cached(): CareerSnapshot? =
         withContext(Dispatchers.IO) {
-            prefs.getString("$scope/cache", null)?.let { json.decodeFromString<CareerSnapshot>(it) }
+            storage().read("$scope/cache")?.let { json.decodeFromString<CareerSnapshot>(it) }
         }
 
     internal suspend fun importedLoginAccounts(): List<ShukatsuLoginAccount> =
         withContext(Dispatchers.IO) {
-            prefs
-                .getString("$scope/imported-login-accounts", null)
+            storage()
+                .read("$scope/imported-login-accounts")
                 ?.let { json.decodeFromString<List<ShukatsuLoginAccount>>(it) }
                 .orEmpty()
         }
 
     internal suspend fun saveImportedLoginAccounts(value: List<ShukatsuLoginAccount>) =
         withContext(Dispatchers.IO) {
-            check(
-                prefs
-                    .edit()
-                    .putString("$scope/imported-login-accounts", json.encodeToString(value))
-                    .commit(),
-            ) { "マイページIDを端末内に保存できません。" }
+            storage().save("$scope/imported-login-accounts", json.encodeToString(value))
         }
 
     internal suspend fun companyLoginAccounts(companyId: String): List<ShukatsuLoginAccount> =
@@ -151,56 +158,48 @@ class CareerLocalStore(
         saveUiValue("company-logins/$companyId", json.encodeToString(accounts))
     }
 
-    suspend fun enabled(): Boolean = withContext(Dispatchers.IO) { prefs.getBoolean("$scope/enabled", false) }
+    suspend fun enabled(): Boolean = withContext(Dispatchers.IO) { preferences().getBoolean("$scope/enabled", false) }
 
     suspend fun companyCache(id: String?): String? =
         withContext(Dispatchers.IO) {
-            prefs.getString("$scope/company/${id ?: "list"}", null)
+            storage().read("$scope/company/${id ?: "list"}")
         }
 
     suspend fun saveCompanyCache(
         id: String?,
         value: String,
     ) = withContext(Dispatchers.IO) {
-        check(prefs.edit().putString("$scope/company/${id ?: "list"}", value).commit()) { "企業情報を端末に保存できません。" }
+        storage().save("$scope/company/${id ?: "list"}", value)
     }
 
     suspend fun invalidateCompanyCache(id: String) =
         withContext(Dispatchers.IO) {
-            check(
-                prefs
-                    .edit()
-                    .remove("$scope/company/$id")
-                    .remove("$scope/company/list")
-                    .commit(),
-            ) {
-                "企業一覧の端末保存を更新できません。"
-            }
+            storage().remove(listOf("$scope/company/$id", "$scope/company/list"))
         }
 
-    suspend fun noticeCursor(): Long = withContext(Dispatchers.IO) { prefs.getLong("$scope/notice_cursor", 0) }
+    suspend fun noticeCursor(): Long = withContext(Dispatchers.IO) { preferences().getLong("$scope/notice_cursor", 0) }
 
     suspend fun noticePolicyReady(): Boolean =
         withContext(Dispatchers.IO) {
-            prefs.getBoolean("$scope/notice_policy_v2", false)
+            preferences().getBoolean("$scope/notice_policy_v2", false)
         }
 
     suspend fun noticeDeliveredCursor(company: String): Long =
         withContext(Dispatchers.IO) {
-            prefs.getLong("$scope/notice-delivered/$company", 0)
+            preferences().getLong("$scope/notice-delivered/$company", 0)
         }
 
     suspend fun saveNoticeDeliveredCursor(
         company: String,
         cursor: Long,
     ) = withContext(Dispatchers.IO) {
-        check(prefs.edit().putLong("$scope/notice-delivered/$company", cursor).commit())
+        check(preferences().edit().putLong("$scope/notice-delivered/$company", cursor).commit())
     }
 
     suspend fun initializeNoticePolicy(cursor: Long) =
         withContext(Dispatchers.IO) {
             check(
-                prefs
+                preferences()
                     .edit()
                     .putLong("$scope/notice_cursor", cursor)
                     .putBoolean("$scope/notice_policy_v2", true)
@@ -210,11 +209,9 @@ class CareerLocalStore(
 
     suspend fun noticeGroup(company: String): List<CareerNotice> =
         withContext(Dispatchers.IO) {
-            prefs
-                .getString(
-                    "$scope/notice-group/$company",
-                    null,
-                )?.let { json.decodeFromString<List<CareerNotice>>(it) }
+            storage()
+                .read("$scope/notice-group/$company")
+                ?.let { json.decodeFromString<List<CareerNotice>>(it) }
                 .orEmpty()
         }
 
@@ -222,33 +219,36 @@ class CareerLocalStore(
         company: String,
         notices: List<CareerNotice>,
     ) = withContext(Dispatchers.IO) {
-        check(prefs.edit().putString("$scope/notice-group/$company", json.encodeToString(notices)).commit())
+        storage().save(
+            "$scope/notice-group/$company",
+            notices.takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) },
+        )
     }
 
     suspend fun saveNoticeCursor(value: Long) =
         withContext(Dispatchers.IO) {
-            check(prefs.edit().putLong("$scope/notice_cursor", value).commit())
+            check(preferences().edit().putLong("$scope/notice_cursor", value).commit())
         }
 
     suspend fun notificationsEnabled(): Boolean =
         withContext(Dispatchers.IO) {
-            prefs.getBoolean("$scope/notifications", false)
+            preferences().getBoolean("$scope/notifications", false)
         }
 
     suspend fun setNotificationsEnabled(value: Boolean) =
         withContext(Dispatchers.IO) {
-            check(prefs.edit().putBoolean("$scope/notifications", value).commit())
+            check(preferences().edit().putBoolean("$scope/notifications", value).commit())
         }
 
     suspend fun gmailAccountEmail(): String? =
         withContext(Dispatchers.IO) {
-            prefs.getString("$scope/gmail-account-email", null)?.takeIf { it.isNotBlank() }
+            preferences().getString("$scope/gmail-account-email", null)?.takeIf { it.isNotBlank() }
         }
 
     internal suspend fun gmailCheckpoint(key: String): CareerGmailCheckpoint =
         withContext(Dispatchers.IO) {
-            prefs
-                .getString("$scope/gmail-checkpoint/$key", null)
+            storage()
+                .read("$scope/gmail-checkpoint/$key")
                 ?.let { json.decodeFromString<CareerGmailCheckpoint>(it) } ?: CareerGmailCheckpoint()
         }
 
@@ -256,14 +256,12 @@ class CareerLocalStore(
         key: String,
         value: CareerGmailCheckpoint,
     ) = withContext(Dispatchers.IO) {
-        check(prefs.edit().putString("$scope/gmail-checkpoint/$key", json.encodeToString(value)).commit()) {
-            "再開位置を端末に保存できません。取得済みメールは保持しています。"
-        }
+        storage().save("$scope/gmail-checkpoint/$key", json.encodeToString(value))
     }
 
     suspend fun setGmailAccountEmail(value: String?) =
         withContext(Dispatchers.IO) {
-            val editor = prefs.edit()
+            val editor = preferences().edit()
             if (value.isNullOrBlank()) {
                 editor.remove("$scope/gmail-account-email")
             } else {
@@ -278,7 +276,6 @@ class CareerLocalStore(
         withContext(Dispatchers.IO) {
             val notice = notices.first()
             val key = "$scope/notice-route/company/${notice.company_id}"
-            val token = prefs.getString(key, null) ?: UUID.randomUUID().toString()
             val route =
                 buildJsonObject {
                     put("scope", scope)
@@ -289,58 +286,52 @@ class CareerLocalStore(
                         put("kind", notice.source_ref?.kind.orEmpty())
                     }
                 }
-            check(
-                prefs
-                    .edit()
-                    .putString(key, token)
-                    .putString("notice-route:$token", route.toString())
-                    .commit(),
-            )
-            token
+            storage().saveNoticeRoute(key, { UUID.randomUUID().toString() }, route.toString())
         }
 
     suspend fun resolveNotificationDestination(token: String): JsonObject? =
         withContext(Dispatchers.IO) {
             if (!Regex("[a-f0-9-]{36}").matches(token)) return@withContext null
-            prefs.getString("notice-route:$token", null)?.let { json.decodeFromString<JsonObject>(it) }?.takeIf {
-                it.text("scope") ==
-                    scope
-            }
+            storage()
+                .read("notice-route:$token")
+                ?.let { json.decodeFromString<JsonObject>(it) }
+                ?.takeIf { it.text("scope") == scope }
         }
 
     suspend fun resolveNotificationRoute(token: String): String? =
-        withContext(Dispatchers.IO) {
-            if (!Regex("[a-f0-9-]{36}").matches(token)) return@withContext null
-            val route = prefs.getString("notice-route:$token", null)?.let { json.decodeFromString<JsonObject>(it) }
-            route?.takeIf { it.text("scope") == scope }?.text("company_id")
-        }
+        resolveNotificationDestination(token)?.text("company_id")
 
     suspend fun coach(): CareerCoachCache? =
         withContext(Dispatchers.IO) {
-            prefs.getString("$scope/coach", null)?.let { json.decodeFromString<CareerCoachCache>(it) }
+            val (state, snapshot) = storage().readCoach("$scope/coach") ?: return@withContext null
+            val cache = json.decodeFromString<CareerCoachCache>(state)
+            cache.copy(snapshot = snapshot?.let { json.decodeFromString<CareerCoachSnapshot>(it) } ?: cache.snapshot)
         }
 
+    /** A null snapshot saves the local state while retaining any cached server history. */
     suspend fun saveCoach(value: CareerCoachCache) =
         withContext(Dispatchers.IO) {
-            check(prefs.edit().putString("$scope/coach", json.encodeToString(value)).commit()) {
-                "会話の操作を端末内に保存できません。"
-            }
+            storage().saveCoach(
+                "$scope/coach",
+                json.encodeToString(value.copy(snapshot = null)),
+                value.snapshot?.let { json.encodeToString(it) },
+            )
         }
 
     suspend fun setEnabled(value: Boolean) =
         withContext(Dispatchers.IO) {
-            check(prefs.edit().putBoolean("$scope/enabled", value).commit())
+            check(preferences().edit().putBoolean("$scope/enabled", value).commit())
         }
 
     suspend fun esCache(offerId: String): String? =
         withContext(Dispatchers.IO) {
-            prefs.getString("$scope/es/$offerId", null)
+            storage().read("$scope/es/$offerId")
         }
 
     suspend fun saveEsCache(
         offerId: String,
         value: String,
     ) = withContext(Dispatchers.IO) {
-        check(prefs.edit().putString("$scope/es/$offerId", value).commit()) { "回答を端末に保存できません。" }
+        storage().save("$scope/es/$offerId", value)
     }
 }

@@ -344,3 +344,15 @@ private fun StreamEnd.message() =
         StreamEnd.NOT_ALLOWED -> R.string.bot_screen_not_allowed
         StreamEnd.LOST -> R.string.bot_screen_lost
     }
+
+/** BitmapFactory rounds down to powers of two, keeping enough pixels for the fitted preview. */
+internal fun thumbnailSampleSize(
+    width: Int,
+    height: Int,
+    targetWidth: Int,
+    targetHeight: Int,
+): Int {
+    if (targetWidth <= 0 || targetHeight <= 0) return 1
+    val shrinkFactor = maxOf(1, width / targetWidth, height / targetHeight)
+    return Integer.highestOneBit(shrinkFactor)
+}
