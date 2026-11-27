@@ -121,13 +121,6 @@ internal fun careerCompanyDataSourceUrl(
         if (excerpt) value.substringBefore('#').substringBefore('?') else value
     }.getOrNull()
 
-internal fun careerCompanyDataPrompt(
-    companyId: String,
-    itemId: String,
-): String =
-    "企業のデータ置き場から次の資料を career_company_data_read の get で読み、要点を整理してください。\n" +
-        "company_id: $companyId\nitem_id: $itemId"
-
 internal class CareerCompanyDataRepository(
     private val scope: String,
     private val api: HermesApiService = ApiClient.hermesApi,
@@ -163,6 +156,14 @@ internal class CareerCompanyDataRepository(
                 else -> api.careerCreateCompanyData(companyId, payload)
             }
         }
+
+    suspend fun saveExcerpt(
+        companyId: String,
+        draft: CareerCompanyDataDraft,
+    ): CareerCompanyDataItem {
+        require(draft.excerpt && draft.version == null)
+        return save(companyId, draft)
+    }
 
     suspend fun delete(
         companyId: String,

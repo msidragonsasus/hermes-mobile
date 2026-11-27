@@ -1,5 +1,7 @@
 package com.m57.hermescontrol.ui.chat
 
+import com.m57.hermescontrol.career.CareerChatDataReference
+
 /** Add display capabilities without changing the stored user text or slash commands. */
 internal object RichAnswerPrompt {
     private const val OPEN_TAG = "<hermes-mobile-display-context>"
@@ -61,8 +63,10 @@ internal object RichAnswerPrompt {
      * Projects the typed message and its attachments out of historical app/server wrappers.
      */
     fun displayText(text: String): DisplayedUserText {
-        if (OPEN_TAG !in text && "--- " !in text && "@image:" !in text) return DisplayedUserText(text, emptyList())
-        var body = stripLeadingDisplayContexts(text)
+        val career = CareerDataReferencePrompt.project(text)
+        val source = career.text
+        if (OPEN_TAG !in source && "--- " !in source && "@image:" !in source && source == text) return career
+        var body = stripLeadingDisplayContexts(source)
         var projected = body != text
         val attachedRefs = mutableSetOf<String>()
         val trailingMedia = mutableListOf<String>()
@@ -95,7 +99,7 @@ internal object RichAnswerPrompt {
             projected = true
         }
         val shown = stripLeadingRefs(body, attachedRefs, stagedImagesOnly = !projected)
-        if (!projected && shown.fileRefs.isEmpty()) return DisplayedUserText(text, emptyList())
+        if (!projected && shown.fileRefs.isEmpty()) return career
         val human = stripEmbeddedGeneratedContexts(stripLeadingDisplayContexts(shown.text))
         // Some gateways expose both staged refs and a placeholder/inline copy for each image.
         val redundantImages =
@@ -108,6 +112,7 @@ internal object RichAnswerPrompt {
         return DisplayedUserText(
             if (human.isEmpty()) images.trimStart('\r', '\n') else human + images,
             shown.fileRefs + trailingRefs.asReversed(),
+            career.companyDataRefs,
         )
     }
 
@@ -137,7 +142,7 @@ internal object RichAnswerPrompt {
      * the app block or server section even when its end is missing, then drops leading refs.
      */
     fun previewText(text: String): String {
-        val projected = displayText(text).text
+        val projected = CareerDataReferencePrompt.previewText(displayText(text).text)
         if (isTruncatedLeadingContext(projected)) return ""
         val generatedPreview = truncatedGeneratedStart(projected)
         val cut =
@@ -160,7 +165,7 @@ internal object RichAnswerPrompt {
 
     /** FTS excerpts can start inside the descriptor and omit its opening marker. */
     fun searchSnippetText(text: String): String {
-        val preview = previewText(text)
+        val preview = previewText(CareerDataReferencePrompt.searchSnippetText(text))
         if (!preview.startsWith("...")) return preview
         if (CLOSE_TAG in preview && OPEN_TAG !in preview) return preview.substringAfter(CLOSE_TAG).trimStart()
         val fragment = snippetWhitespace.replace(preview.removePrefix("...").removeSuffix("...").trim(), " ")
@@ -416,4 +421,5 @@ internal object RichAnswerPrompt {
 internal data class DisplayedUserText(
     val text: String,
     val fileRefs: List<String>,
+    val companyDataRefs: List<CareerChatDataReference> = emptyList(),
 )

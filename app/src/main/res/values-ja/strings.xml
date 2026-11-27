@@ -1188,6 +1188,8 @@
     <string name="chat_attachment_photo">写真</string>
     <string name="chat_attachment_camera">カメラ</string>
     <string name="chat_attachment_file">ファイル</string>
+    <string name="chat_attachment_company_data">企業データ置き場</string>
+    <string name="chat_remove_company_data_reference">資料の参照を外す</string>
     <string name="chat_connection_events">接続・セッション通知（%1$d件）</string>
     <string name="chat_details_expanded">詳細を表示中</string>
     <string name="chat_details_collapsed">詳細を折りたたみ中</string>

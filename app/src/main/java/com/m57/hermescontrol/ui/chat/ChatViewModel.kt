@@ -9,6 +9,7 @@ import com.m57.hermescontrol.BuildConfig
 import com.m57.hermescontrol.NavigationController
 import com.m57.hermescontrol.R
 import com.m57.hermescontrol.agents.BotConversations
+import com.m57.hermescontrol.career.CareerChatDataReference
 import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.data.local.HermesDatabase
 import com.m57.hermescontrol.data.local.OutgoingDraftRepository
@@ -205,6 +206,7 @@ internal fun sameLogicalMessage(
     }
     val ta = a.content.trim()
     val tb = b.content.trim()
+    if (a.role == MessageRole.USER && a.companyDataRefs.map { it.key } != b.companyDataRefs.map { it.key }) return false
     if (ta == tb) return true
     // Attachment dedupe: when the user sends an image/file, the backend
     // persists an ENRICHED copy of the prompt — the real caption plus
@@ -463,6 +465,7 @@ data class ChatUiState(
     val pendingAttachments: List<Attachment> = emptyList(),
     /** One-shot composer recovery after an attachment is rejected before send. */
     val composerTextToRestore: String? = null,
+    val pendingCompanyDataRefs: List<CareerChatDataReference> = emptyList(),
     val outgoingDrafts: List<OutgoingDraft> = emptyList(),
     val activeDraftIds: Set<String> = emptySet(),
     val draftStorageError: Boolean = false,
@@ -3036,8 +3039,12 @@ class ChatViewModel(
         steer: Boolean = false,
     ) {
         if (blocksSpecialistRegularPrompt(showFeedback = true)) return
-        if (text.isBlank() && _uiState.value.pendingAttachments.isEmpty()) return
+        val state = _uiState.value
+        val attachments = state.pendingAttachments
+        val refs = state.pendingCompanyDataRefs
+        if (text.isBlank() && attachments.isEmpty() && refs.isEmpty()) return
         val trimmed = text.trim()
+        val wireText = CareerDataReferencePrompt.append(text, refs)
         // PR06a: restored drafts contain literal prompt text, including /queue payloads.
         if (editingDraftId == null && trimmed.startsWith("/", ignoreCase = true)) {
             if (isModelPickerCommand(trimmed)) {
@@ -3047,7 +3054,6 @@ class ChatViewModel(
             }
             return
         }
-        val attachments = _uiState.value.pendingAttachments.toList()
         val oversized = attachments.firstOrNull { it.size > MAX_CHAT_ATTACHMENT_BYTES }
         if (oversized != null) {
             _uiState.update {
@@ -3058,7 +3064,6 @@ class ChatViewModel(
             }
             return
         }
-        val state = _uiState.value
         val scope = submissionTransport.configuredScope()
         val blockingSteers = state.blockingSteerIds()
         val wasStreaming = state.isAgentTyping
@@ -3067,7 +3072,7 @@ class ChatViewModel(
             activePromptIntents.values.any {
                 scope != null && it.targetKey == scope.draftTargetKey() &&
                     it.savedSessionId == state.currentSessionId &&
-                    it.text == text && it.attachments == attachments
+                    it.text == wireText && it.attachments == attachments
             }
         ) {
             return
@@ -3086,11 +3091,11 @@ class ChatViewModel(
                     it.id != state.responseLedger.activeId && it.serverFollowUp && it.finishedAt == null
                 }
             // A hard interrupt on the gateway also discards its accepted next prompts.
-            if (directive == BusyTurnAction.STOP && attachments.isEmpty() && !hasServerFollowUp) {
+            if (directive == BusyTurnAction.STOP && attachments.isEmpty() && refs.isEmpty() && !hasServerFollowUp) {
                 interruptSession()
                 return
             }
-            if (directive != BusyTurnAction.SEPARATE && attachments.isEmpty()) {
+            if (directive != BusyTurnAction.SEPARATE && attachments.isEmpty() && refs.isEmpty()) {
                 val message =
                     ChatMessage(
                         role = MessageRole.USER,
@@ -3114,9 +3119,9 @@ class ChatViewModel(
             val active = state.responseLedger.responses.singleOrNull { it.id == state.responseLedger.activeId }
             val runningRoot = active?.userIds?.firstOrNull()?.let { id -> state.messages.firstOrNull { it.id == id } }
             // The gateway suppresses a text-only copy of its current root when it demotes to queue.
-            val repeatsRoot = attachments.isEmpty() && runningRoot?.content?.trim() == trimmed
+            val repeatsRoot = attachments.isEmpty() && refs.isEmpty() && runningRoot?.content?.trim() == trimmed
             val mergeInTurn =
-                attachments.isEmpty() && !hasServerFollowUp && trimmed.isNotEmpty() &&
+                attachments.isEmpty() && refs.isEmpty() && !hasServerFollowUp && trimmed.isNotEmpty() &&
                     compressingGeneration != sessionGeneration &&
                     (
                         blockingSteers.isEmpty() ||
@@ -3134,9 +3139,11 @@ class ChatViewModel(
                         content = text,
                         timestamp = clock(),
                         attachments = attachments.takeIf { it.isNotEmpty() },
+                        companyDataRefs = refs,
                         displayKind = "steer".takeIf { mergeInTurn },
                     )
                 clearAttachments()
+                clearCompanyDataRefs()
                 val queuedRecord = ResponseRecord(userIds = listOf(message.id), serverFollowUp = !mergeInTurn)
                 val continuation = active?.takeIf { it.finishedAt == null }?.id
                 val turnOpening =
@@ -3160,7 +3167,7 @@ class ChatViewModel(
                     )
                 }
                 stagePrompt(
-                    text,
+                    wireText,
                     attachments,
                     wasStreaming = true,
                     message = message,
@@ -3178,7 +3185,7 @@ class ChatViewModel(
             blockingSteers.isNotEmpty() ||
             (!queueExecutionIdle && !knownActive && !canRetryRefusedAdmission())
         ) {
-            enqueuePrompt(text, attachments)
+            enqueuePrompt(wireText, attachments)
             return
         }
         val queueNewInput = state.responseStatusUnknown || (wasStreaming && !knownActive)
@@ -3187,16 +3194,18 @@ class ChatViewModel(
                 role = MessageRole.USER,
                 content = text,
                 timestamp = clock(),
+                companyDataRefs = refs,
                 attachments =
                     attachments.takeIf {
                         it.isNotEmpty()
                     },
             )
         clearAttachments()
+        clearCompanyDataRefs()
         val turnOpening = openTurnLifecycle(awaitsAdmission = !knownActive)
         _uiState.update { it.copy(messages = it.messages + message, isAgentTyping = true) }
         stagePrompt(
-            text,
+            wireText,
             attachments,
             wasStreaming,
             message,
@@ -3301,7 +3310,7 @@ class ChatViewModel(
         if (scope == null) {
             _uiState.update {
                 it.copy(
-                    composerTextToRestore = text,
+                    composerTextToRestore = CareerDataReferencePrompt.project(text).text,
                     errorMessage = getApplication<Application>().getString(R.string.draft_target_unavailable),
                 )
             }
@@ -3328,6 +3337,7 @@ class ChatViewModel(
             )
         editingDraftId = null
         clearAttachments()
+        clearCompanyDataRefs()
         activePromptIntents[draft.id] = draft
         _uiState.update { it.copy(activeDraftIds = it.activeDraftIds + draft.id) }
         val generation = sessionGeneration
@@ -3433,10 +3443,12 @@ class ChatViewModel(
         queueTurnObserved = false
         val outgoing = draft.copy(scope = scope)
         activePromptIntents[draft.id] = outgoing
+        val displayed = CareerDataReferencePrompt.project(draft.text)
         val message =
             ChatMessage(
                 role = MessageRole.USER,
-                content = draft.text,
+                content = displayed.text,
+                companyDataRefs = displayed.companyDataRefs,
                 timestamp = clock(),
                 attachments = draft.attachments.takeIf { it.isNotEmpty() },
             )
@@ -3510,9 +3522,14 @@ class ChatViewModel(
     ) {
         val scope = sessionScope ?: submissionTransport.configuredScope()
         if (scope == null) {
+            val displayed = CareerDataReferencePrompt.project(text)
             _uiState.update {
                 it.copy(
-                    composerTextToRestore = text,
+                    composerTextToRestore = displayed.text,
+                    pendingCompanyDataRefs =
+                        (displayed.companyDataRefs + it.pendingCompanyDataRefs).distinctBy { ref ->
+                            ref.key
+                        },
                     pendingAttachments = attachments + it.pendingAttachments,
                     messages = it.messages.filterNot { row -> row.id == message?.id },
                     isAgentTyping = wasStreaming,
@@ -4274,9 +4291,14 @@ class ChatViewModel(
     ) {
         if (generation != sessionGeneration) return
         editingDraftId = draft.id
+        val displayed = CareerDataReferencePrompt.project(draft.text)
         _uiState.update {
             it.copy(
-                composerTextToRestore = draft.text,
+                composerTextToRestore = displayed.text,
+                pendingCompanyDataRefs =
+                    (displayed.companyDataRefs + it.pendingCompanyDataRefs).distinctBy { ref ->
+                        ref.key
+                    },
                 pendingAttachments = draft.attachments + it.pendingAttachments,
                 messages = it.messages.filterNot { row -> row.id == message?.id },
                 isAgentTyping = if (restoreTyping) wasStreaming else it.isAgentTyping,
@@ -4439,14 +4461,18 @@ class ChatViewModel(
                 responseLedger =
                     if (settled.responseStatusUnknown) {
                         ledger.copy(
-                            responses = ledger.responses.mapIndexed { index, record ->
-                                val opened = index == activeIndex || (index < activeIndex && record.authority.opening != null)
-                                if (opened && record.authority.deliveryGap && record.finishedAt == null) {
-                                    record.copy(finishedAt = finishedAt)
-                                } else {
-                                    record
-                                }
-                            },
+                            responses =
+                                ledger.responses.mapIndexed { index, record ->
+                                    val opened =
+                                        index == activeIndex ||
+                                            (index < activeIndex && record.authority.opening != null)
+                                    val unfinishedGap = record.authority.deliveryGap && record.finishedAt == null
+                                    if (opened && unfinishedGap) {
+                                        record.copy(finishedAt = finishedAt)
+                                    } else {
+                                        record
+                                    }
+                                },
                         )
                     } else {
                         ledger
@@ -4551,7 +4577,14 @@ class ChatViewModel(
         }
         if (draft.targetKey != submissionTransport.configuredScope()?.draftTargetKey()) return
         editingDraftId = id
-        _uiState.update { it.copy(composerTextToRestore = draft.text, pendingAttachments = draft.attachments) }
+        val displayed = CareerDataReferencePrompt.project(draft.text)
+        _uiState.update {
+            it.copy(
+                composerTextToRestore = displayed.text,
+                pendingAttachments = draft.attachments,
+                pendingCompanyDataRefs = displayed.companyDataRefs,
+            )
+        }
     }
 
     fun openDraftConversation(id: String) {
@@ -4637,6 +4670,7 @@ class ChatViewModel(
             state.copy(
                 messages = state.messages.filterNot { it.id == message.id },
                 pendingAttachments = attachments + state.pendingAttachments,
+                pendingCompanyDataRefs = (message.companyDataRefs + state.pendingCompanyDataRefs).distinctBy { it.key },
                 composerTextToRestore = message.content,
                 errorMessage = attachmentTooLargeMessage(attachment),
                 isAgentTyping = wasStreaming,
@@ -4674,6 +4708,22 @@ class ChatViewModel(
     ) = attachmentsDelegate.addAttachment(uri, name, mimeType, size)
 
     fun addAttachments(attachments: List<Attachment>) = attachmentsDelegate.addAttachments(attachments)
+
+    fun addCompanyDataRefs(refs: List<CareerChatDataReference>) {
+        _uiState.update { state ->
+            state.copy(pendingCompanyDataRefs = (state.pendingCompanyDataRefs + refs).distinctBy { it.key })
+        }
+    }
+
+    fun removeCompanyDataRef(ref: CareerChatDataReference) {
+        _uiState.update { state ->
+            state.copy(pendingCompanyDataRefs = state.pendingCompanyDataRefs.filterNot { it.key == ref.key })
+        }
+    }
+
+    fun clearCompanyDataRefs() {
+        _uiState.update { it.copy(pendingCompanyDataRefs = emptyList()) }
+    }
 
     fun removeAttachment(index: Int) = attachmentsDelegate.removeAttachment(index)
 
@@ -4823,7 +4873,8 @@ class ChatViewModel(
             addAssistantMessage("usage: /queue <prompt>")
             return
         }
-        enqueuePrompt(arg, _uiState.value.pendingAttachments.toList())
+        val state = _uiState.value
+        enqueuePrompt(CareerDataReferencePrompt.append(arg, state.pendingCompanyDataRefs), state.pendingAttachments)
     }
 
     // ── Side Questions via /btw (issue #1015) ─────────────────────────────
@@ -6259,6 +6310,7 @@ class ChatViewModel(
                 contextBreakdown = null,
                 compressionCount = null,
                 pendingAttachments = emptyList(),
+                pendingCompanyDataRefs = emptyList(),
                 composerTextToRestore = null,
                 reactionKind = null,
                 subagentIndicators = emptyList(),
@@ -6738,15 +6790,19 @@ class ChatViewModel(
         // The previous turn can finish while delivery of a newer input is still uncertain.
         if (unknownInputAt != null && root?.timestampEpochMs?.let { it > unknownInputAt } != true) return false
         if (active != null && active.finishedAt == null && root?.id != null && root.display_kind == null &&
-            (root.id.toLong() in active.userRowIds || root.id.toLong() == active.authority.opening?.userRowId ||
-                ledger.aliases[root.id.toString()] in active.userIds)
+            (
+                root.id.toLong() in active.userRowIds || root.id.toLong() == active.authority.opening?.userRowId ||
+                    ledger.aliases[root.id.toString()] in active.userIds
+            )
         ) {
             return true
         }
         // A later stop can settle execution without attributing that reply to the interrupted input.
         val observedAt =
-            (state.messages.filter { it.id in localIds }.map { it.timestamp } +
-                listOfNotNull(reply?.timestamp, unknownInputAt)).maxOrNull() ?: return false
+            (
+                state.messages.filter { it.id in localIds }.map { it.timestamp } +
+                    listOfNotNull(reply?.timestamp, unknownInputAt)
+            ).maxOrNull() ?: return false
         return final.timestampEpochMs?.let { it >= observedAt } == true
     }
 

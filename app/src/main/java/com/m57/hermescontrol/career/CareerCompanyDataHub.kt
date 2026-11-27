@@ -48,6 +48,7 @@ import retrofit2.HttpException
 @Composable
 internal fun CareerCompanyDataHub(
     companyId: String,
+    companyName: String,
     listState: LazyListState,
     legacyNotes: @Composable () -> Unit,
 ) {
@@ -152,6 +153,7 @@ internal fun CareerCompanyDataHub(
         CareerCompanyDataReader(
             repository = repository,
             companyId = companyId,
+            companyName = companyName,
             itemId = id,
             onDismiss = { selected = null },
             onEdit = { item ->
@@ -192,6 +194,7 @@ private fun CareerCompanyDataItem.badges(): String {
 private fun CareerCompanyDataReader(
     repository: CareerCompanyDataRepository,
     companyId: String,
+    companyName: String,
     itemId: String,
     onDismiss: () -> Unit,
     onEdit: (CareerCompanyDataItem) -> Unit,
@@ -202,6 +205,7 @@ private fun CareerCompanyDataReader(
     var reload by remember(repository, itemId) { mutableIntStateOf(0) }
     var confirming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var openingChat by remember { mutableStateOf(false) }
     val uri = LocalUriHandler.current
     val coroutine = rememberCoroutineScope()
     val spacing = LocalSpacing.current
@@ -232,10 +236,28 @@ private fun CareerCompanyDataReader(
                     Text("更新 ${careerDisplayTime(entry.updated_at)}", style = MaterialTheme.typography.bodySmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(spacing.sm)) {
                         CompanyCopyButton(entry.body, "本文をコピー")
-                        TextButton(onClick = {
-                            onDismiss()
-                            NavigationController.openChatWithPrefill(careerCompanyDataPrompt(companyId, entry.id))
-                        }) {
+                        TextButton(
+                            enabled = !openingChat && !deleting,
+                            onClick = {
+                                openingChat = true
+                                coroutine.launch {
+                                    try {
+                                        val ref = entry.toChatDataReference(companyId, companyName)
+                                        if (NavigationController.openChatWithCompanyDataRefs(listOf(ref))) {
+                                            onDismiss()
+                                        } else {
+                                            error = "メインチャットを開けませんでした。"
+                                        }
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        error = "メインチャットを開けませんでした。"
+                                    } finally {
+                                        openingChat = false
+                                    }
+                                }
+                            },
+                        ) {
                             Text("メインチャットで使う")
                         }
                         if (careerCompanyDataSourceUrl(entry.source_url, false) != null) {

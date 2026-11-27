@@ -34,6 +34,7 @@ import com.m57.hermescontrol.domain.hermes.DraftState
 import com.m57.hermescontrol.domain.hermes.OutgoingDraft
 import com.m57.hermescontrol.theme.LocalHermesStatusColors
 import com.m57.hermescontrol.theme.LocalSpacing
+import com.m57.hermescontrol.ui.chat.RichAnswerPrompt
 import com.m57.hermescontrol.ui.common.DetailDialog
 import com.m57.hermescontrol.ui.common.DetailRow
 
@@ -139,12 +140,16 @@ fun OutgoingDraftPanel(
                         )
                     }
                     Text(stringResource(R.string.draft_preview), style = MaterialTheme.typography.labelMedium)
-                    Text(
-                        draft.text.take(240),
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    val displayed = RichAnswerPrompt.displayText(draft.text)
+                    if (displayed.text.isNotBlank()) {
+                        Text(
+                            displayed.text.take(240),
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    displayed.companyDataRefs.forEach { ref -> CompanyDataReferenceChip(ref) }
                     if (draft.attachments.isNotEmpty()) {
                         Text(
                             draft.attachments.joinToString("\n") { it.name },

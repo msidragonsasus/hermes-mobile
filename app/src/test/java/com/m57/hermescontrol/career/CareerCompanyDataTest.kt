@@ -68,7 +68,7 @@ class CareerCompanyDataTest {
     }
 
     @Test
-    fun serverSummariesAndChatPromptReferenceIdentifiersWithoutBody() {
+    fun serverSummariesAndChatReferencesCarryMetadataWithoutBody() {
         val wire =
             """
             {"items":[{"id":"a","company_id":"company-a","title":"案内","preview":"先頭","version":2,"updated_at":"time"}],
@@ -78,10 +78,9 @@ class CareerCompanyDataTest {
         assertEquals("先頭", page.items.single().preview)
         assertEquals("", page.items.single().body)
         assertEquals(30, page.next_offset)
-        val prompt = careerCompanyDataPrompt(item.company_id, item.id)
-        assertTrue(prompt.contains("career_company_data_read"))
-        assertTrue(prompt.contains(item.company_id) && prompt.contains(item.id))
-        assertFalse(prompt.contains(item.body))
+        val ref = item.toChatDataReference(item.company_id, "企業A")
+        assertEquals(CareerChatDataReference(item.company_id, "企業A", item.id, item.title), ref)
+        assertFalse(Json.encodeToString(ref).contains(item.body))
     }
 
     @Test
@@ -102,7 +101,10 @@ class CareerCompanyDataTest {
             coEvery { api.careerDeleteCompanyData("company-a", item.id, item.version) } returns
                 Json.decodeFromString("""{"deleted":true}""")
             assertEquals(item, repository.save("company-a", note))
-            assertEquals(item, repository.save("company-a", captured))
+            assertEquals(item, repository.saveExcerpt("company-a", captured))
+            assertTrue(
+                runCatching { repository.saveExcerpt("company-a", note) }.exceptionOrNull() is IllegalArgumentException,
+            )
             assertEquals("改訂", repository.save("company-a", edited).body)
             assertEquals("2", edited.payload().text("expected_version"))
             assertFalse(edited.payload().containsKey("id"))

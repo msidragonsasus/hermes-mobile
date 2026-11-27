@@ -94,8 +94,18 @@ internal fun mapServerMessages(
             }
         val hidden = msg.display_kind == "hidden" || msg.isModelOnly
         val projected = hidden || msg.hasDisplayProjection
+        val displayedUser =
+            if (role == MessageRole.USER && !hidden) RichAnswerPrompt.displayText(msg.displayContentText) else null
+        val companyDataRefs =
+            displayedUser?.companyDataRefs.orEmpty().ifEmpty {
+                if (displayedUser != null && msg.hasDisplayProjection) {
+                    CareerDataReferencePrompt.project(msg.contentText).companyDataRefs
+                } else {
+                    emptyList()
+                }
+            }
         // Keep a same-ID tombstone so a refresh overwrites an older visible cache row.
-        if (hidden || (msg.hasDisplayProjection && msg.displayContentText.isBlank())) {
+        if (hidden || (msg.hasDisplayProjection && msg.displayContentText.isBlank() && companyDataRefs.isEmpty())) {
             mapped.add(
                 ChatMessage(
                     id = liveTool?.id ?: restId,
@@ -113,7 +123,6 @@ internal fun mapServerMessages(
 
         // User rows drop what the app/server wrapped around the typed text; prefixed attachment
         // refs come back as cards below.
-        val displayedUser = if (role == MessageRole.USER) RichAnswerPrompt.displayText(msg.displayContentText) else null
         val rawContent = displayedUser?.text ?: msg.displayContentText
         val rowReasoning =
             if (projected) {
@@ -173,6 +182,7 @@ internal fun mapServerMessages(
                 isStreaming = false,
                 displayKind = msg.display_kind,
                 hasServerDisplayProjection = projected,
+                companyDataRefs = companyDataRefs,
             )
         // Reuse live tool identity so the projected body overwrites its cached UUID row.
         mapped.add(if (liveTool != null) preferServerDisplayProjection(message, liveTool) else message)

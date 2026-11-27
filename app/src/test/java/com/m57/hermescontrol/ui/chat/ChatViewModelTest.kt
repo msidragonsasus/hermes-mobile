@@ -7,6 +7,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.m57.hermescontrol.R
+import com.m57.hermescontrol.career.CareerChatDataReference
 import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.data.local.HermesDatabase
 import com.m57.hermescontrol.data.model.Attachment
@@ -1644,6 +1645,51 @@ class ChatViewModelTest {
         runTest {
             notSentRetryTerminal(
                 done = false,
+            )
+        }
+
+    @Test
+    fun referencesOnlySendRestoresChipsAfterRejectionAndRetriesWithTheSameWireContext() =
+        runTest {
+            val (vm, session) = createViewModelWithSession()
+            val ref = CareerChatDataReference("company-a", "企業A", "item-a", "採用案内")
+            val otherCompany = ref.copy(companyId = "company-b")
+            vm.addCompanyDataRefs(listOf(ref, ref.copy(title = "duplicate"), otherCompany))
+            runCurrent()
+            assertEquals(listOf(ref, otherCompany), vm.uiState.value.pendingCompanyDataRefs)
+            vm.removeCompanyDataRef(otherCompany)
+            runCurrent()
+            assertEquals(listOf(ref), vm.uiState.value.pendingCompanyDataRefs)
+
+            fakeSubmission.nextPromptResult = SubmissionResult.NotSent
+            vm.sendMessage("")
+            advanceUntilIdle()
+            val unsent = fakeDraftStore.drafts.value.single()
+            assertEquals(DraftState.DRAFT, unsent.state)
+            assertEquals(listOf(ref), RichAnswerPrompt.displayText(unsent.text).companyDataRefs)
+            assertTrue(
+                vm.uiState.value.pendingCompanyDataRefs
+                    .isEmpty(),
+            )
+            verify(exactly = 0) { HermesWsClient.sendMessage(any(), any(), any(), any()) }
+
+            vm.restoreDraft(unsent.id)
+            advanceUntilIdle()
+            assertEquals("", vm.uiState.value.composerTextToRestore)
+            assertEquals(listOf(ref), vm.uiState.value.pendingCompanyDataRefs)
+
+            fakeSubmission.nextPromptResult = null
+            vm.sendMessage("")
+            advanceUntilIdle()
+            verify(exactly = 1) { HermesWsClient.sendMessage(session, unsent.text, any(), false) }
+            val sent =
+                vm.uiState.value.messages
+                    .single { it.companyDataRefs.isNotEmpty() }
+            assertEquals("", sent.content)
+            assertEquals(listOf(ref), sent.companyDataRefs)
+            assertTrue(
+                vm.uiState.value.pendingCompanyDataRefs
+                    .isEmpty(),
             )
         }
 
@@ -12502,8 +12548,7 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun recovery_restStopSettlesInterruptedTurn() =
-        runTest { restStopSettlesInterruptedTurn(newerTurns = false) }
+    fun recovery_restStopSettlesInterruptedTurn() = runTest { restStopSettlesInterruptedTurn(newerTurns = false) }
 
     @Test
     fun recovery_laterServerTurnsSettleUnmatchedInterruptedTurn() =
@@ -12537,17 +12582,21 @@ class ChatViewModelTest {
                 }
             }
         val partial = checkNotNull(vm.streamingState.value.streamingMessage)
-        fun turn(id: Int, time: Long, marker: String? = null) =
-            listOf(
-                SessionMessage(id = id, role = "user", timestamp = JsonPrimitive(time), display_kind = marker),
-                SessionMessage(
-                    id = id + 1,
-                    role = "assistant",
-                    content = JsonPrimitive(if (id == 3) partial.content else "Server reply"),
-                    timestamp = JsonPrimitive(time + 1),
-                    finish_reason = "stop",
-                ),
-            )
+
+        fun turn(
+            id: Int,
+            time: Long,
+            marker: String? = null,
+        ) = listOf(
+            SessionMessage(id = id, role = "user", timestamp = JsonPrimitive(time), display_kind = marker),
+            SessionMessage(
+                id = id + 1,
+                role = "assistant",
+                content = JsonPrimitive(if (id == 3) partial.content else "Server reply"),
+                timestamp = JsonPrimitive(time + 1),
+                finish_reason = "stop",
+            ),
+        )
 
         val historical = turn(1, partial.timestamp - 2_000)
         val completed =

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -73,6 +74,7 @@ import com.m57.hermescontrol.theme.LocalHermesStatusColors
 import com.m57.hermescontrol.theme.LocalSpacing
 import com.m57.hermescontrol.theme.onColorFor
 import com.m57.hermescontrol.ui.chat.components.CollapsiblePromptBody
+import com.m57.hermescontrol.ui.chat.components.CompanyDataReferenceChip
 import com.m57.hermescontrol.ui.chat.components.MessageActionHost
 import com.m57.hermescontrol.ui.chat.components.parseQuotedReply
 import com.m57.hermescontrol.ui.chat.components.quotePreviewText
@@ -108,7 +110,9 @@ fun ChatBubble(
         enter = fadeIn() + expandVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
     ) {
         val statusColors = LocalHermesStatusColors.current
-        val content = remember(message.content) { RichAnswerPrompt.visibleText(message.content) }
+        val displayed = remember(message.content) { RichAnswerPrompt.displayText(message.content) }
+        val content = displayed.text
+        val companyDataRefs = message.companyDataRefs.ifEmpty { displayed.companyDataRefs }
         val reply =
             remember(content, personalStyle) { if (personalStyle) parseQuotedReply(content) else null }
         val body = reply?.body ?: content
@@ -247,6 +251,17 @@ fun ChatBubble(
                                         )
                                     }
                                 }
+                            }
+                        }
+                        if (companyDataRefs.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                companyDataRefs.forEach { ref -> CompanyDataReferenceChip(ref) }
+                            }
+                            if (body.isBlank() && attachments.isEmpty() && !message.isStreaming && showTimestamp) {
+                                UserMessageTimestamp(message, colors.onSurfaceVariant)
                             }
                         }
                         if (hasInlineImages) {

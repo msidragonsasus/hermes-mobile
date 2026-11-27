@@ -1352,6 +1352,8 @@
     <string name="chat_attachment_photo">Photo</string>
     <string name="chat_attachment_camera">Camera</string>
     <string name="chat_attachment_file">File</string>
+    <string name="chat_attachment_company_data">Company data</string>
+    <string name="chat_remove_company_data_reference">Remove reference</string>
     <string name="chat_connection_events">Connection and session notices (%1$d)</string>
     <string name="chat_details_expanded">Details expanded</string>
     <string name="chat_details_collapsed">Details collapsed</string>

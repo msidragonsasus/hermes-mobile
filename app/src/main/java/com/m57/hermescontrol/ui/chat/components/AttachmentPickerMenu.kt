@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -27,6 +29,7 @@ internal fun AttachmentPickerMenu(
     onPhoto: () -> Unit,
     onCamera: () -> Unit,
     onFile: () -> Unit,
+    onCompanyData: (() -> Unit)? = null,
 ) {
     DropdownMenu(
         expanded = expanded,
@@ -38,6 +41,27 @@ internal fun AttachmentPickerMenu(
         AttachmentPickerItem(R.string.chat_attachment_photo, R.drawable.ic_attach_photo_symbol, "photo", onPhoto)
         AttachmentPickerItem(R.string.chat_attachment_camera, R.drawable.ic_attach_camera_symbol, "camera", onCamera)
         AttachmentPickerItem(R.string.chat_attachment_file, R.drawable.ic_attach_file_symbol, "file", onFile)
+        if (onCompanyData != null) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        stringResource(R.string.chat_attachment_company_data),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                },
+                leadingIcon = {
+                    AttachmentPickerIcon {
+                        Icon(
+                            Icons.Outlined.Description,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                },
+                onClick = onCompanyData,
+                modifier = Modifier.heightIn(min = 56.dp).testTag("chat_attachment_company_data"),
+            )
+        }
     }
 }
 
@@ -51,13 +75,18 @@ private fun AttachmentPickerItem(
     DropdownMenuItem(
         text = { Text(stringResource(label), style = MaterialTheme.typography.bodyLarge) },
         leadingIcon = {
-            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                    Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(22.dp))
-                }
+            AttachmentPickerIcon {
+                Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(22.dp))
             }
         },
         onClick = onClick,
         modifier = Modifier.heightIn(min = 56.dp).testTag("chat_attachment_" + tag),
     )
+}
+
+@Composable
+private fun AttachmentPickerIcon(content: @Composable () -> Unit) {
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { content() }
+    }
 }

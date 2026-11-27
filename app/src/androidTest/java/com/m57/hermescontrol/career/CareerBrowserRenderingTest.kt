@@ -13,6 +13,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -201,26 +202,40 @@ class CareerBrowserRenderingTest {
                 evaluate(
                     browser,
                     """
-                    document.body.insertAdjacentHTML('beforeend',
-                        '<p>Omit this sentence</p><textarea>private-text</textarea><input type=password value=private-password>');
+                    document.body.insertAdjacentHTML('beforeend', `
+                        <h2>Apply now</h2><p>Top<br>Bottom</p>
+                        <ul><li>Documents<ol><li>CV</li></ol></li><li>Interview</li></ul>
+                        <table><tr><th>Stage</th><th>Details</th></tr><tr><td>A | B</td><td>Bring ID</td></tr></table>
+                        <p><a href="/company?token=fixture#private">Open company</a>
+                        <a href="javascript:void(0)">Ignored format</a>
+                        <a href="https://portal.test/item?token=fixture">https://portal.test/item?token=fixture</a></p>
+                        <nav>private-nav</nav><footer>private-footer</footer><textarea>private-text</textarea>
+                        <form><p>private-form</p><input type="password" value="private-password"></form>
+                        <p hidden>private-hidden</p><p aria-hidden="true">private-aria</p>
+                        <p style="visibility:hidden">private-css</p><p style="height:0">private-rect</p>
+                        <p contenteditable>private-editor</p><button>private-button</button>
+                    `);
                     window.getSelection().selectAllChildren(document.getElementById('selected'));
                     """.trimIndent(),
                 )
-                assertEquals("\"Application information\"", evaluate(browser, careerBrowserPageTextScript(origin)))
+                val pageUrl = "https://portal.test/company?token=secret#private"
+                assertEquals(
+                    "Application information",
+                    careerCapturedPage(evaluate(browser, CAPTURE_PAGE), pageUrl)?.body,
+                )
                 evaluate(browser, "window.getSelection().removeAllRanges()")
-                val fullText = evaluate(browser, careerBrowserPageTextScript(origin))
-                assertEquals("\"Application information Omit this sentence\"", fullText)
-                val draft =
-                    checkNotNull(
-                        careerBrowserPageDraft(
-                            "採用　案内",
-                            checkNotNull(CareerBrowserPolicy.parse("$origin/company?token=secret")),
-                            fullText,
-                        ),
-                    )
-                assertTrue(draft.contains("採用 案内\n$origin/company"))
-                assertTrue(draft.contains("Application information Omit this sentence"))
-                assertFalse(draft.contains("secret"))
+                val draft = checkNotNull(careerCapturedPage(evaluate(browser, CAPTURE_PAGE), pageUrl))
+                assertEquals("https://portal.test/company", draft.sourceUrl)
+                assertTrue(draft.body.contains("## Apply now\n\nTop\nBottom"))
+                assertTrue(draft.body.contains("- Documents\n    1. CV\n- Interview"))
+                assertTrue(draft.body.contains("| Stage | Details |\n| --- | --- |\n| A \\| B | Bring ID |"))
+                assertTrue(draft.body.contains("[Open company]($origin/company)"))
+                assertTrue(draft.body.contains("Ignored format https://portal.test/item"))
+                assertFalse(draft.body.contains("javascript:"))
+                assertFalse(draft.body.contains("token="))
+                assertFalse(draft.body.contains("private-"))
+                evaluate(browser, "window.getSelection().selectAllChildren(document.querySelector('form'))")
+                assertNull(careerCapturedPage(evaluate(browser, CAPTURE_PAGE), pageUrl))
             } finally {
                 onMain { browser.dispose() }
             }

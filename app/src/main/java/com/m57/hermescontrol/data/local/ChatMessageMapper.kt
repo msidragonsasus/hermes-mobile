@@ -4,6 +4,7 @@ import com.m57.hermescontrol.ui.chat.ChatMessage
 import com.m57.hermescontrol.ui.chat.MessageRole
 import com.m57.hermescontrol.ui.chat.RichAnswerPrompt
 import com.m57.hermescontrol.ui.chat.ToolStatus
+import com.m57.hermescontrol.ui.chat.bodyForStorage
 
 /**
  * Converts between the Room [ChatMessageEntity] and the UI [ChatMessage].
@@ -11,8 +12,9 @@ import com.m57.hermescontrol.ui.chat.ToolStatus
  * Keep this as a pure mapping — no I/O, no side effects.
  */
 
-fun ChatMessageEntity.toUiModel(): ChatMessage =
-    ChatMessage(
+fun ChatMessageEntity.toUiModel(): ChatMessage {
+    val user = if (role == "USER") RichAnswerPrompt.displayText(content) else null
+    return ChatMessage(
         id = id,
         role =
             when (role) {
@@ -22,7 +24,8 @@ fun ChatMessageEntity.toUiModel(): ChatMessage =
                 "TOOL" -> MessageRole.TOOL
                 else -> MessageRole.ASSISTANT
             },
-        content = if (role == "USER") RichAnswerPrompt.visibleText(content) else content,
+        content = user?.text ?: content,
+        companyDataRefs = user?.companyDataRefs.orEmpty(),
         reasoningText = reasoningText,
         timestamp = timestamp,
         isStreaming = isStreaming,
@@ -37,13 +40,14 @@ fun ChatMessageEntity.toUiModel(): ChatMessage =
             },
         displayKind = displayKind,
     )
+}
 
 fun ChatMessage.toEntity(sessionId: String): ChatMessageEntity =
     ChatMessageEntity(
         id = id,
         sessionId = sessionId,
         role = role.name,
-        content = content,
+        content = if (companyDataRefs.isNotEmpty()) bodyForStorage() else content,
         reasoningText = reasoningText,
         timestamp = timestamp,
         toolName = toolName,

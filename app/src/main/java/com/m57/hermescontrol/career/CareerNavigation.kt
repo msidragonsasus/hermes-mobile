@@ -53,6 +53,7 @@ data class CareerCompanySettingsKey(
 data class CareerMyPageBrowserKey(
     val companyId: String,
     val linkId: String? = null,
+    val companyName: String? = null,
 ) : NavKey
 
 @Serializable

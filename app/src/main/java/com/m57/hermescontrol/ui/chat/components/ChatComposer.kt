@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.m57.hermescontrol.R
+import com.m57.hermescontrol.career.CareerChatDataReference
 import com.m57.hermescontrol.data.model.Attachment
 import com.m57.hermescontrol.data.model.ProfileInfo
 import com.m57.hermescontrol.data.ws.CommandBlocklist
@@ -209,12 +210,21 @@ fun ChatInputBar(
     onCancelReply: () -> Unit = {},
     keyboardOptions: KeyboardOptions? = null,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    pendingCompanyDataRefs: List<CareerChatDataReference> = emptyList(),
+    onRemoveCompanyDataRef: (CareerChatDataReference) -> Unit = {},
+    onCompanyDataTap: (() -> Unit)? = null,
 ) {
     val style = LocalConversationStyle.current
     val actionPadding = ((style.composerMinHeight - style.actionSize) / 2).coerceAtLeast(0.dp)
     val replyFocus = LocalConversationComposerFocus.current
     val spacing = LocalSpacing.current
-    val canSend = ChatInputPolicy.canSend(inputFieldValue.text, pendingAttachments, isConnected || allowOfflineQueue)
+    val canSend =
+        ChatInputPolicy.canSend(
+            inputFieldValue.text,
+            pendingAttachments,
+            isConnected || allowOfflineQueue,
+            pendingCompanyDataRefs,
+        )
 
     // Attachment menu state
     var attachmentPicker by remember { mutableStateOf(AttachmentPickerState.CLOSED) }
@@ -348,6 +358,19 @@ fun ChatInputBar(
                 }
             }
 
+            if (pendingCompanyDataRefs.isNotEmpty()) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = spacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                ) {
+                    items(pendingCompanyDataRefs) { ref ->
+                        Box(Modifier.widthIn(max = 280.dp)) {
+                            CompanyDataReferenceChip(ref, onRemove = { onRemoveCompanyDataRef(ref) })
+                        }
+                    }
+                }
+            }
+
             val attachControl: @Composable () -> Unit = {
                 if (showAttachmentButton) {
                     Box {
@@ -391,6 +414,13 @@ fun ChatInputBar(
                                 attachmentPicker = AttachmentPickerState.CLOSED
                                 onFileTap()
                             },
+                            onCompanyData =
+                                onCompanyDataTap?.let { open ->
+                                    {
+                                        attachmentPicker = AttachmentPickerState.CLOSED
+                                        open()
+                                    }
+                                },
                         )
                     }
                 }

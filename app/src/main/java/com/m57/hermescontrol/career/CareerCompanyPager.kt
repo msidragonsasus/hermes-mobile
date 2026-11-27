@@ -216,7 +216,7 @@ internal fun CareerCompanyPager(
             }
             HorizontalPager(pager, Modifier.weight(1f).testTag("company_pager"), key = { it }) { page ->
                 if (!settingsOnly && page == CareerCompanyTab.NOTES.ordinal && detail != null) {
-                    CareerCompanyDataHub(detail.company.id, listStates[page]) {
+                    CareerCompanyDataHub(detail.company.id, detail.company.title, listStates[page]) {
                         CareerCompanyNotes(detail.company, dataState, dataModel)
                     }
                     return@HorizontalPager

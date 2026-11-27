@@ -2,6 +2,7 @@ package com.m57.hermescontrol.ui.chat
 
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import com.m57.hermescontrol.career.CareerChatDataReference
 
 /**
  * Pure, testable decision logic for the chat input bar.
@@ -24,7 +25,9 @@ object ChatInputPolicy {
         text: String,
         pendingAttachments: List<Any>,
         isConnected: Boolean,
-    ): Boolean = (text.isNotBlank() || pendingAttachments.isNotEmpty()) && isConnected
+        pendingCompanyDataRefs: List<CareerChatDataReference> = emptyList(),
+    ): Boolean =
+        isConnected && (text.isNotBlank() || pendingAttachments.isNotEmpty() || pendingCompanyDataRefs.isNotEmpty())
 
     /**
      * Whether the input placeholder should read "queued" rather than the plain

@@ -65,6 +65,8 @@ import com.m57.hermescontrol.R
 import com.m57.hermescontrol.agents.BotConversations
 import com.m57.hermescontrol.agents.BotSettingsKey
 import com.m57.hermescontrol.agents.SpecialistSetupSheet
+import com.m57.hermescontrol.career.CareerCompanyDataPicker
+import com.m57.hermescontrol.career.careerScope
 import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.data.model.Attachment
 import com.m57.hermescontrol.data.model.AttachmentSource
@@ -368,6 +370,32 @@ fun ChatScreen(
     val activeTitle = activeAgentName ?: stringResource(R.string.chat_header_specialist)
     var setupSheetProfile by rememberSaveable { mutableStateOf<String?>(null) }
     val epoch by AuthManager.connectionEpoch.collectAsStateWithLifecycle()
+    val companyDataScope = careerScope().takeIf { isMainProfile && epoch % 2 == 0L && AuthManager.isGatedMode() }
+
+    fun canAttachCompanyDataNow(): Boolean =
+        companyDataScope != null && companyDataScope == careerScope() && AuthManager.isGatedMode() &&
+            AuthManager.connectionEpoch.value % 2 == 0L && !BotConversations.isOtherBot(AuthManager.DEFAULT_PROFILE_ID)
+
+    val navigationRefs = NavigationController.pendingChatCompanyDataRefs
+    LaunchedEffect(companyDataScope, navigationRefs, state.isLoading) {
+        if (companyDataScope != null && navigationRefs.isNotEmpty() && !viewModel.uiState.value.isLoading &&
+            canAttachCompanyDataNow()
+        ) {
+            viewModel.addCompanyDataRefs(NavigationController.consumePendingChatCompanyDataRefs(companyDataScope))
+        }
+    }
+    var showCompanyDataPicker by remember(companyDataScope) { mutableStateOf(false) }
+    if (companyDataScope != null && showCompanyDataPicker) {
+        CareerCompanyDataPicker(
+            scope = companyDataScope,
+            attached = state.pendingCompanyDataRefs,
+            onDismiss = { showCompanyDataPicker = false },
+            onAttach = {
+                if (canAttachCompanyDataNow()) viewModel.addCompanyDataRefs(it)
+                showCompanyDataPicker = false
+            },
+        )
+    }
     val verifiedBotChat = state.canonicalBotChatId.takeIf { state.canonicalBotChatEpoch == epoch }
     val setupController = viewModel.specialistChat
     val setupState by setupController.state.collectAsStateWithLifecycle()
@@ -509,7 +537,9 @@ fun ChatScreen(
                                 replyQuote = null
                                 scrollController.jumpToBottom(animated = true)
                             }
-                        } else if (!viewModel.blocksSpecialistRegularPrompt(showFeedback = true)) {
+                        } else if (!viewModel.blocksSpecialistRegularPrompt(showFeedback = true) &&
+                            (state.pendingCompanyDataRefs.isEmpty() || canAttachCompanyDataNow())
+                        ) {
                             viewModel.sendMessage(quotedReplyMessage(replyQuote, inputFieldValue.text))
                             inputFieldValue = TextFieldValue("")
                             replyQuote = null
@@ -544,6 +574,16 @@ fun ChatScreen(
                     commandCatalog = state.commandCatalog,
                     slashUsageCounts = state.slashUsageCounts,
                     pendingAttachments = if (setupComposer) emptyList() else state.pendingAttachments,
+                    pendingCompanyDataRefs =
+                        if (companyDataScope ==
+                            null
+                        ) {
+                            emptyList()
+                        } else {
+                            state.pendingCompanyDataRefs
+                        },
+                    onRemoveCompanyDataRef = viewModel::removeCompanyDataRef,
+                    onCompanyDataTap = if (companyDataScope == null) null else ({ showCompanyDataPicker = true }),
                     onCameraTap = {
                         try {
                             val timeStamp =

@@ -96,6 +96,7 @@ internal fun CompanyPortalActions(
                     CareerMyPageBrowserKey(
                         detail.company.id,
                         detail.links.firstOrNull { it.data.text("type") == "MyPage" && it.data.text("url") == url }?.id,
+                        companyName = detail.company.title,
                     ),
                 )
             }

@@ -2,6 +2,7 @@ package com.m57.hermescontrol.ui.chat
 
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import com.m57.hermescontrol.career.CareerChatDataReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -57,6 +58,13 @@ class ChatInputPolicyTest {
             "a pending attachment enables send even with empty text",
             ChatInputPolicy.canSend("", listOf("att"), isConnected = true),
         )
+    }
+
+    @Test
+    fun canSend_allowsCompanyDataReferenceWithBlankText() {
+        val refs = listOf(CareerChatDataReference("company", "企業", "item", "資料"))
+        assertTrue(ChatInputPolicy.canSend("  ", emptyList(), isConnected = true, pendingCompanyDataRefs = refs))
+        assertFalse(ChatInputPolicy.canSend("", emptyList(), isConnected = false, pendingCompanyDataRefs = refs))
     }
 
     @Test

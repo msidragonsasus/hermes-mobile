@@ -100,6 +100,7 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
     val context = LocalContext.current
     val connectionScope = remember(key) { careerScope() }
     val repository = remember(key) { CareerCompanyRepository(connectionScope) }
+    val dataRepository = remember(connectionScope) { CareerCompanyDataRepository(connectionScope) }
     val credentials = remember(key) { CareerBrowserCredentialStore(context, connectionScope) }
     val coroutineScope = rememberCoroutineScope()
     var detail by remember(key) { mutableStateOf<CareerCompanyDetail?>(null) }
@@ -117,7 +118,6 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
     var restoreUrl by remember(key) { mutableStateOf<String?>(null) }
     var openedUrl by remember(key) { mutableStateOf<String?>(null) }
     var pageCapture by remember(key) { mutableStateOf<CareerCompanyDataDraft?>(null) }
-    var capturingPage by remember(key) { mutableStateOf(false) }
     var pickerPending by rememberSaveable(key) { mutableStateOf(false) }
     var chooserReference by remember(key) { mutableStateOf<CareerBrowserFileChooser?>(null) }
     var deferredPickerResult by remember(key) { mutableStateOf<ActivityResult?>(null) }
@@ -191,7 +191,6 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
         }
         return false
     }
-
 
     fun openUrl(value: CareerCompanyDetail): String? =
         if (key.linkId == null) {
@@ -305,26 +304,6 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
         foreground && !closing && scopeCurrent() && view === target.browser &&
             !target.browser.isDisposed && target.browser.pageReady &&
             target.browser.documentSequence == target.sequence && target.browser.url == target.url
-    fun capturePage() {
-        val document = target() ?: return
-        if (capturingPage || !validateScope()) return
-        capturingPage = true
-        coroutineScope.launch {
-            try {
-                val draft = document.browser.captureCompanyPage { isCurrent(document) }
-                if (isCurrent(document)) {
-                    pageCapture = draft
-                    if (draft == null) status = "このページの本文を取得できませんでした。"
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (isCurrent(document)) status = "このページの本文を取得できませんでした。"
-            } finally {
-                capturingPage = false
-            }
-        }
-    }
 
     suspend fun fill(
         target: BrowserFillTarget,
@@ -385,6 +364,50 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
         action?.start()
     }
 
+    fun capturePage(sendToChat: Boolean = false) {
+        if (!validateScope()) return
+        val document = target()
+        if (document == null) {
+            status = "ページの読み込みが完了してからお試しください。"
+            return
+        }
+        launchAction("このページの本文を取得できませんでした。") {
+            val draft = document.browser.captureCompanyPage { isCurrent(document) }
+            if (!isCurrent(document)) {
+                if (scopeCurrent() && !closing) status = "表示中のページが変わりました。もう一度お試しください。"
+            } else if (draft == null) {
+                status = "このページの本文を取得できませんでした。"
+            } else if (!sendToChat) {
+                pageCapture = draft
+            } else {
+                val companyName = detail?.company?.title?.takeIf { it.isNotBlank() } ?: key.companyName.orEmpty()
+                status = "企業のデータ置き場に保存しています…"
+                val saved =
+                    try {
+                        dataRepository.saveExcerpt(key.companyId, draft)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        status = "保存できませんでした。${careerCompanyDataError(failure)}"
+                        return@launchAction
+                    }
+                status = "企業のデータ置き場に保存しました。"
+                if (scopeCurrent() && foreground && !closing) {
+                    val ref = saved.toChatDataReference(key.companyId, companyName)
+                    val opened =
+                        try {
+                            NavigationController.openChatWithCompanyDataRefs(listOf(ref))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            false
+                        }
+                    if (!opened) status = "資料は保存済みです。メインチャットを開けませんでした。"
+                }
+            }
+        }
+    }
+
     fun requestManualFill() {
         val document = target() ?: return
         val page = CareerBrowserPolicy.parse(document.url) ?: return
@@ -436,7 +459,7 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
     val canUsePage = target() != null && action == null
     val toolbarHeight = maxOf(56f, 36f * LocalDensity.current.fontScale + 8f).dp
     HermesScaffold(
-        title = { CareerBrowserTitle(detail?.company?.title, activeOrigin) },
+        title = { CareerBrowserTitle(detail?.company?.title ?: key.companyName, activeOrigin) },
         topBarHeight = toolbarHeight,
         showShellMenu = false,
         pinTopBar = true,
@@ -460,7 +483,7 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
                         text = { Text("データ置き場に保存") },
-                        enabled = canUsePage && !capturingPage,
+                        enabled = canUsePage,
                         onClick = {
                             menu = false
                             capturePage()
@@ -492,24 +515,7 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                         enabled = canUsePage,
                         onClick = {
                             menu = false
-                            val document = target() ?: return@DropdownMenuItem
-                            val page = CareerBrowserPolicy.parse(document.url) ?: return@DropdownMenuItem
-                            launchAction("ページを相談の下書きに追加できません。") {
-                                val title = document.browser.title
-                                val text =
-                                    document.browser.evaluateCareerBrowserScript(
-                                        careerBrowserPageTextScript(document.origin),
-                                    )
-                                if (!isCurrent(document)) return@launchAction
-                                val draft = careerBrowserPageDraft(title, page, text)
-                                if (draft == null) {
-                                    status = "ページから共有できる本文が見つかりません。"
-                                } else {
-                                    if (isCurrent(document)) {
-                                        NavigationController.openChatWithPrefill(draft)
-                                    }
-                                }
-                            }
+                            capturePage(sendToChat = true)
                         },
                     )
                     DropdownMenuItem(
@@ -691,8 +697,7 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
         }
     }
     pageCapture?.let { draft ->
-        val data = remember(connectionScope) { CareerCompanyDataRepository(connectionScope) }
-        CareerCompanyDataEditor(draft, { pageCapture = null }, { data.save(key.companyId, it) }) {
+        CareerCompanyDataEditor(draft, { pageCapture = null }, { dataRepository.saveExcerpt(key.companyId, it) }) {
             pageCapture = null
             status = "企業のデータ置き場に保存しました。"
         }

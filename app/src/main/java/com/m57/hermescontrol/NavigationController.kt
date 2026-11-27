@@ -5,6 +5,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
+import com.m57.hermescontrol.agents.BotConversations
+import com.m57.hermescontrol.career.CareerChatDataReference
+import com.m57.hermescontrol.career.careerScope
+import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.domain.hermes.RequestRef
 import com.m57.hermescontrol.domain.hermes.RequestReferenceCodec
 import com.m57.hermescontrol.navigation.AttentionDetailKey
@@ -45,6 +49,9 @@ object NavigationController {
     var pendingOpenClawNotice: String? by mutableStateOf(null)
     var pendingWorkerDestination: String? by mutableStateOf(null)
     var pendingChatPrefill: String? by mutableStateOf(null)
+        private set
+    private var companyDataReferenceScope: String? = null
+    var pendingChatCompanyDataRefs: List<CareerChatDataReference> by mutableStateOf(emptyList())
         private set
     var pendingSpecialistSetupBot: String? by mutableStateOf(null)
         private set
@@ -267,6 +274,25 @@ object NavigationController {
     }
 
     fun consumePendingChatPrefill(): String? = pendingChatPrefill.also { pendingChatPrefill = null }
+
+    suspend fun openChatWithCompanyDataRefs(refs: List<CareerChatDataReference>): Boolean {
+        if (refs.isEmpty() || !AuthManager.isGatedMode()) return false
+        val scope = careerScope()
+        if (BotConversations.isOtherBot(AuthManager.DEFAULT_PROFILE_ID) && !BotConversations.openMain()) return false
+        if (scope != careerScope()) return false
+        val current = pendingChatCompanyDataRefs.takeIf { companyDataReferenceScope == scope }.orEmpty()
+        companyDataReferenceScope = scope
+        pendingChatCompanyDataRefs = (current + refs).distinctBy { it.key }
+        navigateTo(ChatScreen)
+        return true
+    }
+
+    internal fun consumePendingChatCompanyDataRefs(scope: String): List<CareerChatDataReference> {
+        val refs = pendingChatCompanyDataRefs.takeIf { companyDataReferenceScope == scope }.orEmpty()
+        pendingChatCompanyDataRefs = emptyList()
+        companyDataReferenceScope = null
+        return refs
+    }
 
     private fun queueChatNavigation(
         sessionId: String,

@@ -1,5 +1,6 @@
 package com.m57.hermescontrol.ui.chat
 
+import com.m57.hermescontrol.career.CareerChatDataReference
 import com.m57.hermescontrol.data.model.Attachment
 import com.m57.hermescontrol.domain.hermes.AttentionStatus
 import com.m57.hermescontrol.domain.hermes.RequestRef
@@ -97,10 +98,12 @@ data class ChatMessage(
     val sourceBody: String? = null,
     /** Fresh REST display authority; only its selected body/hidden marker is cached. */
     val hasServerDisplayProjection: Boolean = false,
+    val companyDataRefs: List<CareerChatDataReference> = emptyList(),
 )
 
 /** Project only observed source text into the existing body column; never recover stale prose. */
 internal fun ChatMessage.bodyForStorage(): String {
+    if (companyDataRefs.isNotEmpty()) return CareerDataReferencePrompt.append(content, companyDataRefs)
     val source = sourceBody ?: return content
     if (source == content || HostMediaExtractor.strip(source) == content) return source
     // A copied hint can outlive a prose edit. Keep newer prose and only the known file directives.
