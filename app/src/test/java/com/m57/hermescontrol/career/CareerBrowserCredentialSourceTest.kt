@@ -66,16 +66,14 @@ class CareerBrowserCredentialSourceTest {
 
     private fun source() = CareerBrowserCredentialSource(careerScope()) { client }
 
-    private fun approval(expires: Long = System.nanoTime() + 60_000_000_000L) =
-        CareerBrowserApproval(
-            "a".repeat(64),
-            "dummy-company",
-            "default",
-            1,
-            policy.loginUrl.toString(),
-            careerScope(),
-            expires,
-        )
+    private fun grant(
+        expiresIn: Int = 60,
+        requiresConfirmation: Boolean = true,
+    ) = respond(
+        extra = ",\"approval_id\":\"${"a".repeat(
+            64,
+        )}\",\"expires_in\":$expiresIn,\"requires_confirmation\":$requiresConfirmation",
+    )
 
     private fun respond(
         company: String = "dummy-company",
@@ -198,11 +196,13 @@ class CareerBrowserCredentialSourceTest {
             var retained: CareerBrowserCredentials? = null
             val operation =
                 async {
-                    source().use("dummy-company", 1, policy, approval()) {
+                    source().importCredentials("dummy-company", 1, policy) {
                         retained = it
                         true
                     }
                 }
+            advanceUntilIdle()
+            grant()
             advanceUntilIdle()
             respond()
             advanceUntilIdle()
@@ -222,22 +222,26 @@ class CareerBrowserCredentialSourceTest {
             var invoked = false
             val foreign =
                 async {
-                    source().use("dummy-company", 1, policy, approval()) {
+                    source().importCredentials("dummy-company", 1, policy) {
                         invoked = true
                         true
                     }
                 }
+            advanceUntilIdle()
+            grant()
             advanceUntilIdle()
             respond(company = "other-company")
             advanceUntilIdle()
             assertFalse(foreign.await())
             val oversized =
                 async {
-                    source().use("dummy-company", 1, policy, approval()) {
+                    source().importCredentials("dummy-company", 1, policy) {
                         invoked = true
                         true
                     }
                 }
+            advanceUntilIdle()
+            grant()
             advanceUntilIdle()
             respond(extra = ",\"padding\":\"${"x".repeat(17_000)}\"")
             advanceUntilIdle()
@@ -251,7 +255,7 @@ class CareerBrowserCredentialSourceTest {
             var invoked = false
             val operation =
                 async {
-                    source().use("dummy-company", 1, policy, approval()) {
+                    source().importCredentials("dummy-company", 1, policy) {
                         invoked = true
                         true
                     }
@@ -268,13 +272,17 @@ class CareerBrowserCredentialSourceTest {
     @Test
     fun rejectedActionAndJsonNullAreNotSuccessfulInput() =
         runTest(dispatcher) {
-            val rejected = async { source().use("dummy-company", 1, policy, approval()) { false } }
+            val rejected = async { source().importCredentials("dummy-company", 1, policy) { false } }
+            advanceUntilIdle()
+            grant()
             advanceUntilIdle()
             respond()
             advanceUntilIdle()
             assertFalse(rejected.await())
             val nullValue =
-                async { source().use("dummy-company", 1, policy, approval()) { error("must not fill null") } }
+                async { source().importCredentials("dummy-company", 1, policy) { error("must not fill null") } }
+            advanceUntilIdle()
+            grant()
             advanceUntilIdle()
             respond(login = null)
             advanceUntilIdle()
@@ -286,7 +294,9 @@ class CareerBrowserCredentialSourceTest {
         runTest(dispatcher) {
             for (versionJson in listOf("\"1\"", "null", "true", "1.0")) {
                 val operation =
-                    async { source().use("dummy-company", 1, policy, approval()) { error("must not fill") } }
+                    async { source().importCredentials("dummy-company", 1, policy) { error("must not fill") } }
+                advanceUntilIdle()
+                grant()
                 advanceUntilIdle()
                 respond(versionJson = versionJson)
                 advanceUntilIdle()
@@ -310,49 +320,40 @@ class CareerBrowserCredentialSourceTest {
         }
 
     @Test
-    fun approvedRequestCarriesOnceIdentifierAndCannotReplayOrOutliveDeadline() =
+    fun validGrantIsUsedOnceAndAnExpiredGrantCannotStartCredentialRequest() =
         runTest(dispatcher) {
-            val consent = approval()
-            val operation = async { source().use("dummy-company", 1, policy, consent) { true } }
+            val expired = async { source().importCredentials("dummy-company", 1, policy) { error("must not save") } }
             advanceUntilIdle()
-            val body = okio.Buffer()
-            request.captured.body?.writeTo(body)
-            assertTrue(body.readUtf8().contains("\"approval_id\":\"${"a".repeat(64)}\""))
-            respond()
+            grant(expiresIn = 0)
             advanceUntilIdle()
-            assertTrue(operation.await())
-            assertFalse(source().use("dummy-company", 1, policy, consent) { error("cannot replay") })
-            assertFalse(source().use("dummy-company", 1, policy, approval(0)) { error("expired") })
+            assertFalse(expired.await())
             verify(exactly = 1) { client.newCall(any()) }
-        }
 
-    @Test
-    fun confirmationCannotMoveToAnotherCompanyOrConnectionScope() =
-        runTest(dispatcher) {
-            val consent = approval()
-            assertFalse(source().use("other-company", 1, policy, consent) { error("foreign company") })
-            base.value = "https://other-gateway.example.test/"
-            assertFalse(source().use("dummy-company", 1, policy, consent) { error("foreign scope") })
-            verify(exactly = 0) { client.newCall(any()) }
-        }
-
-    @Test
-    fun currentTargetPermissionSkipsAnotherDialogAndUsesExistingPermissionMode() =
-        runTest(dispatcher) {
-            val prepared = async { source().prepare("dummy-company", 1, policy) }
+            val operation = async { source().importCredentials("dummy-company", 1, policy) { true } }
             advanceUntilIdle()
-            respond(extra = ",\"approval_id\":\"${"a".repeat(64)}\",\"expires_in\":60,\"requires_confirmation\":false")
-            advanceUntilIdle()
-            val consent = checkNotNull(prepared.await())
-            assertFalse(consent.requiresConfirmation)
-            val operation = async { source().use("dummy-company", 1, policy, consent) { true } }
+            grant(requiresConfirmation = false)
             advanceUntilIdle()
             val body = okio.Buffer()
             request.captured.body?.writeTo(body)
-            assertTrue(body.readUtf8().contains("\"consent_mode\":\"use_target\""))
+            val payload = body.readUtf8()
+            assertTrue(payload.contains("\"approval_id\":\"${"a".repeat(64)}\""))
+            assertTrue(payload.contains("\"consent_mode\":\"use_target\""))
             respond()
             advanceUntilIdle()
             assertTrue(operation.await())
+            verify(exactly = 3) { client.newCall(any()) }
+        }
+
+    @Test
+    fun sessionChangeBeforeGrantPreventsCredentialRequest() =
+        runTest(dispatcher) {
+            val operation = async { source().importCredentials("dummy-company", 1, policy) { error("must not save") } }
+            advanceUntilIdle()
+            every { AuthManager.getSessionCookie() } returns "different-fixture-session"
+            grant()
+            advanceUntilIdle()
+            assertFalse(operation.await())
+            verify(exactly = 1) { client.newCall(any()) }
         }
 
     @Test
@@ -368,8 +369,7 @@ class CareerBrowserCredentialSourceTest {
         val observer =
             careerBrowserLifecycleObserver(
                 pauseSession = { cancelled = true },
-                resumeSession = { true },
-                browser = { current },
+                resumeSession = {},
                 disposeSession = {
                     cancelled = true
                     current.also { current = null }?.dispose()
@@ -389,42 +389,18 @@ class CareerBrowserCredentialSourceTest {
     }
 
     @Test
-    fun nativeHeadersReplaceCaseVariantsAndRetainTheOriginCsp() {
-        val headers =
-            careerBrowserResponseHeaders(
-                mapOf(
-                    "cache-control" to listOf("public"),
-                    "CACHE-CONTROL" to listOf("max-age=3600"),
-                    "referrer-policy" to listOf("unsafe-url"),
-                    "server-timing" to listOf("hermes;desc=\"wrong-document\""),
-                    "content-security-policy" to listOf("default-src 'self'"),
-                    "set-cookie" to listOf("dummy=fixture"),
-                    "content-encoding" to listOf("gzip"),
-                    "content-length" to listOf("999"),
-                ),
-                "dummy-native-token",
-            )
-        for (name in listOf("Cache-Control", "Referrer-Policy", "Server-Timing", "Content-Security-Policy")) {
-            assertEquals(1, headers.keys.count { it.equals(name, true) })
-        }
-        assertEquals("no-store", headers["Cache-Control"])
-        assertEquals("unsafe-url", headers["referrer-policy"])
-        assertEquals("hermes;desc=\"dummy-native-token\"", headers["Server-Timing"])
-        assertEquals("default-src 'self'", headers["content-security-policy"])
-        assertFalse(headers.keys.any { it.lowercase() in setOf("set-cookie", "content-encoding", "content-length") })
-    }
-
-    @Test
     fun connectionChangeFailsClosed() =
         runTest(dispatcher) {
             var invoked = false
             val operation =
                 async {
-                    source().use("dummy-company", 1, policy, approval()) {
+                    source().importCredentials("dummy-company", 1, policy) {
                         invoked = true
                         true
                     }
                 }
+            advanceUntilIdle()
+            grant()
             advanceUntilIdle()
             base.value = "https://other-gateway.example.test/"
             respond()

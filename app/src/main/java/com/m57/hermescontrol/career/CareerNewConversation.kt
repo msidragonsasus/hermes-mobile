@@ -1,6 +1,7 @@
 package com.m57.hermescontrol.career
 
 import android.content.Context
+import com.m57.hermescontrol.NavigationController
 import com.m57.hermescontrol.data.local.AppScope
 import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.data.remote.ApiClient
@@ -24,9 +25,11 @@ internal data class CareerNewConversation(
     val offerId: String? = null,
     val handoffId: String? = null,
     val target: CareerTarget? = null,
+    val independent: Boolean = false,
 ) {
     val threadId: String get() = "draft:" + encode(Json.encodeToString(this))
-    val registryKey: String get() = "new-conversation/" + encode(Json.encodeToString(copy(id = "")))
+    val registryKey: String
+        get() = "new-conversation/" + encode(Json.encodeToString(if (independent) this else copy(id = "")))
 
     companion object {
         private fun encode(value: String): String =
@@ -64,6 +67,14 @@ internal object CareerNewConversationRecovery {
         entry: CareerNewConversation,
     ) = mutex.withLock {
         registry.saveUiValue(KEY, Json.encodeToString((entries(registry) + entry).distinctBy { it.id }))
+    }
+
+    suspend fun stage(
+        registry: CareerLocalStore,
+        entry: CareerNewConversation,
+        draft: String,
+    ) = mutex.withLock {
+        registry.stageConversationDraft(entry, draft, KEY, entries(registry) + entry)
     }
 
     suspend fun forget(
@@ -283,4 +294,20 @@ internal fun careerNewConversationRepository(
         },
         scope = scope,
     )
+}
+
+/** Stage page text in the encrypted composer draft, outside the serialized navigation key. */
+internal suspend fun openCareerPageConversation(
+    context: Context,
+    scope: String,
+    companyId: String,
+    draft: String,
+    isCurrent: () -> Boolean,
+) {
+    if (!isCurrent()) return
+    val entry = CareerNewConversation(companyId = companyId, independent = true)
+    CareerNewConversationRecovery.stage(CareerLocalStore(context, scope), entry, draft)
+    if (isCurrent()) {
+        NavigationController.navigateTo(CareerConversationKey(threadId = entry.threadId, title = "企業の相談"))
+    }
 }

@@ -87,14 +87,12 @@ class CareerBrowserTailnetTrustTest {
     }
 
     @Test
-    fun onlyFiveExactMainProfileCredentialUrlsAreAllowed() {
+    fun onlyImportAndIdReadUrlsAreAllowed() {
         val trust = trust()
         for (path in listOf(
             "browser-access/prepare",
             "browser-credentials",
-            "browser-access/revoke",
             "login-id",
-            "browser-login-locate",
         )) {
             assertTrue(trust.allowsRequest("${endpoint}api/plugins/career/mypage/$path?profile=default".toHttpUrl()))
         }

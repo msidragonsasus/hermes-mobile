@@ -49,6 +49,7 @@ class CareerBrowserChromeTest {
         every { AuthManager.baseUrlFlow } returns MutableStateFlow("https://gateway.example.test/")
         every { AuthManager.selectedProfileFlow } returns MutableStateFlow<String?>(null)
         every { AuthManager.activeProfileId } returns MutableStateFlow<String?>("default")
+        every { AuthManager.isGatedMode() } returns true
         every { AuthManager.getBaseUrl() } returns "https://gateway.example.test/"
         every { ApiClient.hermesApi } returns mockk(relaxed = true)
         mockkConstructor(CareerCompanyRepository::class)
@@ -78,7 +79,7 @@ class CareerBrowserChromeTest {
         compose.runOnIdle { compose.activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
         compose.setContent { HermesControlTheme { CareerMyPageBrowserScreen(key) } }
         compose.onNodeWithContentDescription("ブラウザを閉じる").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Hermesの保存済みID・パスワードを入力").assertIsDisplayed()
+        compose.onNodeWithContentDescription("保存済みID・パスワードを入力").assertIsDisplayed()
         compose.onNodeWithText("Fixture company").assertIsDisplayed()
         compose.runOnIdle {
             assertEquals(0, compose.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
@@ -113,8 +114,10 @@ class CareerBrowserChromeTest {
     fun reloadActionIsDiscoverableInBrowserMenu() {
         compose.setContent { HermesControlTheme { CareerMyPageBrowserScreen(key) } }
         compose.onNodeWithContentDescription("マイページのその他の操作").performClick()
-        compose.onNodeWithText("再読込").assertIsDisplayed()
-        compose.onNodeWithText("開き直す").assertIsDisplayed()
+        compose.onNodeWithText("再読み込み").assertIsDisplayed()
+        compose.onNodeWithText("開き直す").assertDoesNotExist()
+        compose.onNodeWithText("エージェントに送る").assertIsDisplayed()
+        compose.onNodeWithText("この端末の保存を削除").assertIsDisplayed()
     }
 
     @Test
@@ -124,7 +127,7 @@ class CareerBrowserChromeTest {
         compose.setContent { if (shown.value) HermesControlTheme { CareerMyPageBrowserScreen(key) } }
         repeat(3) {
             compose.onNodeWithContentDescription("マイページのその他の操作").performClick()
-            compose.onNodeWithText("再読込").assertIsDisplayed()
+            compose.onNodeWithText("再読み込み").assertIsDisplayed()
             compose.runOnIdle {
                 val roots =
                     WindowInspector.getGlobalWindowViews().filter {
@@ -155,7 +158,7 @@ class CareerBrowserChromeTest {
         compose.runOnIdle { shown.value = true }
         compose.waitForIdle()
         compose.onNodeWithContentDescription("マイページのその他の操作").performClick()
-        compose.onNodeWithText("再読込").assertIsDisplayed()
+        compose.onNodeWithText("再読み込み").assertIsDisplayed()
         Espresso.pressBack()
         compose.waitForIdle()
         compose.runOnIdle {

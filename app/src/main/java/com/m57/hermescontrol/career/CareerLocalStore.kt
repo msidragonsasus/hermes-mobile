@@ -46,6 +46,24 @@ class CareerLocalStore(
         check(prefs.edit().putString("$scope/ui/$key", value).commit()) { "端末に保存できません。入力は保持しています。" }
     }
 
+    internal suspend fun stageConversationDraft(
+        entry: CareerNewConversation,
+        draft: String,
+        recoveryKey: String,
+        recoveryEntries: List<CareerNewConversation>,
+    ) = withContext(Dispatchers.IO) {
+        check(
+            prefs
+                .edit()
+                .putString(
+                    "$scope/thread/${entry.threadId}/coach",
+                    json.encodeToString(CareerCoachCache(draft = draft)),
+                ).putString("$scope/ui/${entry.registryKey}", json.encodeToString(entry))
+                .putString("$scope/ui/$recoveryKey", json.encodeToString(recoveryEntries))
+                .commit(),
+        ) { "相談の下書きを端末に保存できません。" }
+    }
+
     suspend fun hasPendingThread(threadId: String): Boolean =
         withContext(Dispatchers.IO) {
             val mainKey = if (threadId == "global") "$scope/coach" else "$scope/thread/$threadId/coach"

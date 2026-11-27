@@ -3,11 +3,9 @@ package com.m57.hermescontrol.career
 import com.m57.hermescontrol.data.local.AppScope
 import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.data.remote.CookieManager
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -27,7 +25,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
 import java.net.Proxy
-import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
@@ -39,19 +36,17 @@ internal enum class CareerBrowserCredentialFailure(
     TRUSTED_TRANSPORT_REJECTED("HermesサーバーがHTTP接続での自動入力を拒否しました。サーバー側の就活コーチを更新してください。"),
     SERVER_HTTPS_REQUIRED("HermesサーバーがHTTPS接続として確認できないため、自動入力を拒否しました。サーバーのHTTPS・プロキシ設定を確認してください。"),
     TLS_FAILED("Hermesの安全な接続を確認できません。証明書と接続設定を確認してください。"),
-    SESSION_REQUIRED("Hermesへのログイン状態を確認し、マイページを開き直してください。"),
-    SCOPE_CHANGED("接続先またはプロフィールが変わりました。マイページを開き直してください。"),
+    SESSION_REQUIRED("Hermesへのログイン状態を確認し、マイページを確認してください。"),
+    SCOPE_CHANGED("接続先またはプロフィールが変わりました。マイページを確認してください。"),
     DISABLED("サーバー側の自動入力が無効です。管理者に有効化の状況を確認してください。"),
     UNSUPPORTED_ENDPOINT("接続先が自動入力APIに対応していません。サーバーの対応版と接続先を確認してください。"),
-    TARGET_CHANGED("登録済みの接続情報が変わりました。マイページを開き直してください。"),
-    SAVED_CONNECTION_REQUIRED("保存済みのログイン情報を確認してから、マイページを開き直してください。"),
+    TARGET_CHANGED("登録済みの接続情報が変わりました。マイページを確認してください。"),
+    SAVED_CONNECTION_REQUIRED("保存済みのログイン情報を確認してから、マイページを確認してください。"),
     APPROVAL_REQUIRED("自動入力の許可を確認できません。マイページを開き直して確認してください。"),
-    SERVER_UNAVAILABLE("自動入力のサーバー処理を利用できません。少し待ってから開き直してください。"),
-    LOCATOR_UNAVAILABLE("ログイン欄の自動特定に使う軽量モデルを利用できません。サーバーのモデル接続を確認してください。"),
-    LOCATOR_UNCERTAIN("軽量モデルで入力先を確定できませんでした。ページを確認して鍵ボタンで再試行できます。"),
+    SERVER_UNAVAILABLE("自動入力のサーバー処理を利用できません。少し待ってから確認してください。"),
     REQUEST_REJECTED("自動入力の要求が拒否されました。サーバーの対応版と認証設定を確認してください。"),
     INVALID_RESPONSE("自動入力の応答を確認できません。サーバーの対応版を確認してください。"),
-    NETWORK_FAILED("Hermesに接続できません。通信状態を確認してから開き直してください。"),
+    NETWORK_FAILED("Hermesに接続できません。通信状態を確認してから確認してください。"),
 }
 
 /** Opt-in server endpoint. No redirects, logging, disk cache, retries or portal auth headers. */
@@ -97,15 +92,7 @@ internal class CareerBrowserCredentialSource(
             if (trustedEndpoint != null) AuthManager.getSessionCookie() else null,
         )
 
-    val transportWarning: String?
-        get() =
-            if (tailnetTrust.enabled) {
-                "保存済みID・パスワードは、HermesサーバーからHTTPで受け取ります(通信の保護はLAN/Tailscaleに依存)。表示中のページとの通信とは別です。"
-            } else {
-                null
-            }
-
-    private fun newClient(locator: Boolean = false): OkHttpClient {
+    private fun newClient(): OkHttpClient {
         val builder =
             OkHttpClient
                 .Builder()
@@ -118,8 +105,8 @@ internal class CareerBrowserCredentialSource(
                 ).followRedirects(false)
                 .followSslRedirects(false)
                 .retryOnConnectionFailure(false)
-                .callTimeout(if (locator) 35 else 10, TimeUnit.SECONDS)
-                .readTimeout(if (locator) 35 else 10, TimeUnit.SECONDS)
+                .callTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
         if (tailnetTrust.enabled) {
             // An OS/system HTTP proxy is not part of the approved direct Tailnet route.
             builder.proxy(Proxy.NO_PROXY)
@@ -133,84 +120,39 @@ internal class CareerBrowserCredentialSource(
         return builder.build()
     }
 
-    /** The registered-page autofill action is pre-authorized; server grants remain exact and single-use. */
-    suspend fun fillCurrentDocument(
+    /** Only used to import a missing or outdated local copy. Never receives a WebView destination. */
+    suspend fun importCredentials(
         companyId: String,
         version: Int,
         policy: CareerBrowserPolicy,
-        documentCurrent: () -> Boolean,
-        action: (CareerBrowserCredentials) -> Boolean,
+        save: suspend (CareerBrowserCredentials) -> Boolean,
     ): Boolean {
-        currentCoroutineContext().ensureActive()
-        if (!documentCurrent()) return false
-        val approval = prepare(companyId, version, policy)
-        if (!documentCurrent()) return false
-        if (approval == null) return false
-        if (!approval.isCurrent()) {
-            lastFailure = CareerBrowserCredentialFailure.APPROVAL_REQUIRED
+        if (!ready(version)) return false
+        val session = AuthManager.getSessionCookie()
+        if (session.isNullOrBlank()) {
+            lastFailure = CareerBrowserCredentialFailure.SESSION_REQUIRED
             return false
         }
-        currentCoroutineContext().ensureActive()
-        if (!documentCurrent()) return false
-        // requiresConfirmation selects the existing wire grant mode, not another UI decision.
-        val queued =
-            use(companyId, version, policy, approval) { credentials ->
-                documentCurrent() && action(credentials)
-            }
-        if (!documentCurrent()) return false
-        return queued
-    }
-
-    /** Resolve structural input indexes before retrieving any credential. */
-    suspend fun locateLogin(
-        companyId: String,
-        version: Int,
-        policy: CareerBrowserPolicy,
-        snapshot: CareerBrowserLoginSnapshot,
-        documentCurrent: () -> Boolean,
-    ): CareerBrowserLoginSelection? {
-        currentCoroutineContext().ensureActive()
-        if (!ready(version) || !documentCurrent()) return null
-        val session = AuthManager.getSessionCookie()?.takeIf { it.isNotBlank() } ?: return null
-        val requestId = UUID.randomUUID().toString().replace("-", "")
-        val body =
-            JsonObject(
-                payload(companyId, version, policy) +
-                    mapOf("request_id" to JsonPrimitive(requestId), "fields" to snapshot.fields),
-            )
-        var locatorEndpointMissing = false
-        val selected =
-            request("browser-login-locate", body) { response ->
-                locatorEndpointMissing = response.code in setOf(404, 405, 501)
-                val value = readJson(response) ?: return@request null
-                if (!matches(value, companyId, version, policy) || value.string("request_id") != requestId ||
-                    value.keys !=
-                    setOf(
-                        "company_id",
-                        "profile",
-                        "connection_version",
-                        "url",
-                        "request_id",
-                        "login_index",
-                        "password_index",
-                    )
-                ) {
-                    return@request null
-                }
-                snapshot.selection(value)
-            }
-        currentCoroutineContext().ensureActive()
-        if (!documentCurrent() || !validScope() || session != AuthManager.getSessionCookie()) return null
-        if (selected != null) return selected
-        // Older servers expose credential grants but not the optional model locator. A unique,
-        // empty local pair can still pass the unchanged document/form guards before any fill.
-        if (locatorEndpointMissing && lastFailure == CareerBrowserCredentialFailure.UNSUPPORTED_ENDPOINT) {
-            snapshot.legacySelection()?.let {
-                lastFailure = null
-                return it
-            }
+        val grant = prepare(companyId, version, policy) ?: return false
+        if (!validScope() || session != AuthManager.getSessionCookie()) {
+            lastFailure = CareerBrowserCredentialFailure.SCOPE_CHANGED
+            return false
         }
-        return null
+        val credentials =
+            request(
+                "browser-credentials",
+                payload(companyId, version, policy, grant.id, grant.requiresConfirmation),
+            ) { response ->
+                decode(response, companyId, version, policy)
+            } ?: return false
+        credentials.use {
+            currentCoroutineContext().ensureActive()
+            if (!validScope() || session != AuthManager.getSessionCookie()) {
+                lastFailure = CareerBrowserCredentialFailure.SCOPE_CHANGED
+                return false
+            }
+            return save(it)
+        }
     }
 
     /** Read the registered username only; never request the password-bearing autofill endpoint. */
@@ -243,11 +185,17 @@ internal class CareerBrowserCredentialSource(
         return login
     }
 
-    suspend fun prepare(
+    internal class ImportGrant(
+        val id: String,
+        val requiresConfirmation: Boolean,
+        val expiresAt: Long,
+    )
+
+    internal suspend fun prepare(
         companyId: String,
         version: Int,
         policy: CareerBrowserPolicy,
-    ): CareerBrowserApproval? {
+    ): ImportGrant? {
         if (!ready(version)) return null
         val started = System.nanoTime()
         val result =
@@ -262,19 +210,14 @@ internal class CareerBrowserCredentialSource(
                     (value["requires_confirmation"] as? JsonPrimitive)
                         ?.takeIf { !it.isString }
                         ?.booleanOrNull ?: return@request null
-                CareerBrowserApproval(
-                    id,
-                    companyId,
-                    profile,
-                    version,
-                    policy.loginUrl.toString(),
-                    scope,
-                    started + seconds * 1_000_000_000L,
-                    requiresConfirmation,
-                )
+                ImportGrant(id, requiresConfirmation, started + seconds * 1_000_000_000L)
             }
         if (!validScope()) return fail(CareerBrowserCredentialFailure.SCOPE_CHANGED)
-        if (result != null && !result.isCurrent()) return fail(CareerBrowserCredentialFailure.APPROVAL_REQUIRED)
+        if (result != null &&
+            System.nanoTime() >= result.expiresAt
+        ) {
+            return fail(CareerBrowserCredentialFailure.APPROVAL_REQUIRED)
+        }
         return result
     }
 
@@ -296,53 +239,6 @@ internal class CareerBrowserCredentialSource(
             }
         }
 
-    suspend fun use(
-        companyId: String,
-        version: Int,
-        policy: CareerBrowserPolicy,
-        approval: CareerBrowserApproval,
-        action: (CareerBrowserCredentials) -> Boolean,
-    ): Boolean {
-        if (!ready(version)) return false
-        val approvalId =
-            approval.consume(companyId, profile, version, policy.loginUrl.toString(), scope) ?: run {
-                lastFailure = CareerBrowserCredentialFailure.APPROVAL_REQUIRED
-                return false
-            }
-        val credentials =
-            request(
-                "browser-credentials",
-                payload(companyId, version, policy, approvalId, approval.requiresConfirmation),
-            ) { response ->
-                decode(response, companyId, version, policy)
-            } ?: return false
-        credentials.use {
-            return withContext(Dispatchers.Main) {
-                if (validScope()) {
-                    action(it)
-                } else {
-                    lastFailure = CareerBrowserCredentialFailure.SCOPE_CHANGED
-                    false
-                }
-            }
-        }
-    }
-
-    suspend fun revoke(companyId: String): Boolean {
-        if (!ready()) return false
-        val body =
-            buildJsonObject {
-                put("company_id", companyId)
-                put("profile", profile)
-            }
-        return request("browser-access/revoke", body) { response ->
-            val value = readJson(response) ?: return@request null
-            val revoked = (value["revoked"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
-            val disabled = (value["disabled"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
-            if (revoked != null && revoked >= 0 && disabled != null) true else null
-        } == true
-    }
-
     private suspend fun <T> request(
         path: String,
         body: JsonObject,
@@ -353,7 +249,7 @@ internal class CareerBrowserCredentialSource(
         if (tailnetTrust.enabled && !tailnetTrust.allowsRequest(url)) {
             return fail(CareerBrowserCredentialFailure.TRUSTED_TRANSPORT_REJECTED)
         }
-        val client = clientFactory?.invoke() ?: newClient(path == "browser-login-locate")
+        val client = clientFactory?.invoke() ?: newClient()
         if (client.followRedirects || client.followSslRedirects) {
             client.connectionPool.evictAll()
             client.dispatcher.executorService.shutdown()
@@ -438,7 +334,7 @@ internal class CareerBrowserCredentialSource(
         val id = value.string("login_id") ?: return null
         val pass = value.string("password") ?: return null
         if (id.length !in 1..500 || pass.length !in 1..2000) return null
-        return CareerBrowserCredentials(id.toCharArray(), pass.toCharArray())
+        return CareerBrowserCredentials(policy.loginUrl.host, version, id.toCharArray(), pass.toCharArray())
     }
 
     private fun matches(
@@ -500,14 +396,6 @@ internal class CareerBrowserCredentialSource(
         code: String?,
     ): CareerBrowserCredentialFailure =
         when (code) {
-            "login_locator_model_unavailable", "login_locator_unavailable", "oauth_unavailable" -> {
-                CareerBrowserCredentialFailure.LOCATOR_UNAVAILABLE
-            }
-
-            "login_locator_abstained", "login_locator_invalid" -> {
-                CareerBrowserCredentialFailure.LOCATOR_UNCERTAIN
-            }
-
             "browser_credentials_disabled" -> {
                 CareerBrowserCredentialFailure.DISABLED
             }

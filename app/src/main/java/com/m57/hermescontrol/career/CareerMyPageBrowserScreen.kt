@@ -1,19 +1,16 @@
 package com.m57.hermescontrol.career
 
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -33,10 +29,8 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -47,11 +41,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -66,12 +58,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -79,36 +69,53 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.m57.hermescontrol.NavigationController
+import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.theme.LocalHermesStatusColors
 import com.m57.hermescontrol.theme.LocalSpacing
+import com.m57.hermescontrol.ui.common.EmptyState
 import com.m57.hermescontrol.ui.common.HermesScaffold
 import com.m57.hermescontrol.ui.common.LoadingState
 import com.m57.hermescontrol.ui.common.NavIcon
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+
+private enum class BrowserCredentialState { CHECKING, AVAILABLE, FORGOTTEN, UNAVAILABLE }
+
+private class BrowserFillTarget(
+    val browser: CareerBrowserWebView,
+    val sequence: Long,
+    val url: String,
+    val origin: String,
+)
 
 /** Navigation holds only entity IDs; neither URLs nor secrets are serialized. */
 @Composable
 fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
+    val context = LocalContext.current
     val connectionScope = remember(key) { careerScope() }
     val repository = remember(key) { CareerCompanyRepository(connectionScope) }
-    val source = remember(key) { CareerBrowserCredentialSource(connectionScope) }
+    val credentials = remember(key) { CareerBrowserCredentialStore(context, connectionScope) }
     val coroutineScope = rememberCoroutineScope()
     var detail by remember(key) { mutableStateOf<CareerCompanyDetail?>(null) }
+    var metadataReady by remember(key) { mutableStateOf(false) }
+    var authoritative by remember(key) { mutableStateOf(false) }
     var status by remember(key) { mutableStateOf("マイページを読み込んでいます…") }
-    var suspended by rememberSaveable(key) { mutableStateOf(false) }
-    var refresh by rememberSaveable(key) { mutableIntStateOf(0) }
-    var scopeInvalid by rememberSaveable(key) { mutableStateOf(false) }
+    var scopeInvalid by remember(key) { mutableStateOf(false) }
     var view by remember(key) { mutableStateOf<CareerBrowserWebView?>(null) }
     var browserHost by remember(key) { mutableStateOf<CareerBrowserHost?>(null) }
     var tabLabels by remember(key) { mutableStateOf<List<Pair<CareerBrowserWebView, String>>>(emptyList()) }
     var activeOrigin by remember(key) { mutableStateOf<String?>(null) }
     var pageProgress by remember(key) { mutableIntStateOf(100) }
+    var pageRevision by remember(key) { mutableIntStateOf(0) }
+    var rendererRevision by remember(key) { mutableIntStateOf(0) }
+    var restoreUrl by remember(key) { mutableStateOf<String?>(null) }
+    var openedUrl by remember(key) { mutableStateOf<String?>(null) }
     var pickerPending by rememberSaveable(key) { mutableStateOf(false) }
     var chooserReference by remember(key) { mutableStateOf<CareerBrowserFileChooser?>(null) }
     var deferredPickerResult by remember(key) { mutableStateOf<ActivityResult?>(null) }
@@ -117,15 +124,26 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
             val chooser = chooserReference
             if (chooser != null) chooser.onResult(it.resultCode, it.data) else deferredPickerResult = it
         }
-    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var foreground by remember(key) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    var action by remember(key) { mutableStateOf<Job?>(null) }
+    var credentialState by remember(key) { mutableStateOf(BrowserCredentialState.CHECKING) }
+    var credentialFailure by remember(key) { mutableStateOf<String?>(null) }
+    var confirmation by remember(key) { mutableStateOf<BrowserFillTarget?>(null) }
+    var forgetConfirmation by remember(key) { mutableStateOf(false) }
+    var statusDetails by remember(key) { mutableStateOf(false) }
+    var closing by remember(key) { mutableStateOf(false) }
+
+    fun scopeCurrent(): Boolean = !scopeInvalid && connectionScope == careerScope() && AuthManager.isGatedMode()
+
     val fileChooser =
         remember(key, context) {
             CareerBrowserFileChooser(
                 context = context,
                 launch = { pickerLauncher.launch(it) },
                 isOwnerCurrent = { owner, sequence ->
-                    owner === view && owner is CareerBrowserWebView && !owner.isDisposed &&
-                        owner.documentSequence == sequence && !scopeInvalid && connectionScope == careerScope()
+                    owner === view && !owner.isDisposed &&
+                        owner.documentSequence == sequence && scopeCurrent()
                 },
                 initiallyAwaitingResult = pickerPending,
                 onAwaitingResultChanged = { pickerPending = it },
@@ -142,29 +160,15 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
             if (chooserReference === fileChooser) chooserReference = null
         }
     }
-    var closing by remember(key) { mutableStateOf(false) }
-    var fillJob by remember(key) { mutableStateOf<Job?>(null) }
-    var generation by remember(key, refresh) { mutableIntStateOf(0) }
-    var attempted by remember(key, refresh) { mutableIntStateOf(-1) }
-    var requested by rememberSaveable(key, refresh) { mutableStateOf(false) }
-    var passwordStepPending by remember(key, refresh) { mutableStateOf(false) }
-    var statusDetails by remember(key) { mutableStateOf(false) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val lifecycle = lifecycleOwner.lifecycle
-    val sessionGate =
-        remember(key) { CareerBrowserSessionGate(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
-    var foreground by remember(key) { mutableStateOf(sessionGate.isForeground) }
-    var pausedDocument by remember(key) { mutableStateOf<Pair<String?, String?>?>(null) }
 
-    fun cancelPendingFill() {
-        sessionGate.invalidate()
-        fillJob?.cancel()
-        fillJob = null
+    fun cancelAction() {
+        action?.cancel()
+        action = null
+        confirmation = null
     }
 
     fun disposeBrowser() {
-        cancelPendingFill()
-        suspended = true
+        cancelAction()
         fileChooser.cancel()
         val host = browserHost
         browserHost = null
@@ -176,42 +180,94 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
     }
 
     fun validateScope(): Boolean {
-        if (connectionScope != careerScope()) {
+        if (scopeCurrent()) return true
+        if (!scopeInvalid) {
             scopeInvalid = true
+            status = "接続先またはプロフィールが変わりました。"
             disposeBrowser()
-            detail = null
-            status = "接続先が変わりました。企業画面から開き直してください。"
         }
-        return !scopeInvalid
+        return false
     }
-    LaunchedEffect(key, refresh) {
-        detail = null
-        try {
-            detail = repository.company(key.companyId)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            status = "接続情報を取得できません。企業画面に戻って再確認してください。"
-        }
-    }
-    LaunchedEffect(connectionScope) {
-        while (true) {
-            delay(250)
-            if (!validateScope()) break
-        }
-    }
-    val current = detail
-    val url =
+
+    fun openUrl(value: CareerCompanyDetail): String? =
         if (key.linkId == null) {
-            current?.mypage?.portal_url
+            value.mypage?.portal_url
         } else {
-            current
-                ?.links
-                ?.firstOrNull { it.id == key.linkId && it.data.text("type") == "MyPage" }
+            value.links
+                .firstOrNull { it.id == key.linkId && it.data.text("type") == "MyPage" }
                 ?.data
                 ?.text("url")
         }
-    val policy = remember(url) { CareerBrowserPolicy.create(url) }
+
+    LaunchedEffect(key) {
+        // Render a cached portal immediately. Refresh only metadata to detect server-side credential changes.
+        val local = CareerLocalStore(context, connectionScope)
+        val json = Json { ignoreUnknownKeys = true }
+        try {
+            detail = local.companyCache(key.companyId)?.let { json.decodeFromString<CareerCompanyDetail>(it) }
+            openedUrl = detail?.let(::openUrl)
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+        }
+        try {
+            val fresh = withTimeoutOrNull(if (detail == null) 10_000 else 2_000) { repository.company(key.companyId) }
+            if (fresh != null && validateScope()) {
+                detail = fresh
+                authoritative = true
+                openedUrl = openUrl(fresh)
+                local.saveCompanyCache(key.companyId, json.encodeToString(fresh))
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+        }
+        if (detail == null) status = "企業の接続情報を取得できませんでした。"
+        metadataReady = true
+    }
+    LaunchedEffect(connectionScope) {
+        while (validateScope()) delay(250)
+    }
+
+    val registered = detail?.mypage
+    val registeredPolicy = remember(registered?.portal_url) { CareerBrowserPolicy.create(registered?.portal_url) }
+    val version = registered?.connection_version ?: 0
+
+    suspend fun loadCredentials(restoreForgotten: Boolean) {
+        val policy = registeredPolicy
+        val companyId = key.companyId
+        credentialFailure = null
+        try {
+            if (policy != null && version > 0 && scopeCurrent()) {
+                val local =
+                    credentials.read(companyId).use {
+                        it?.matches(policy.loginUrl.host, version, authoritative) == true
+                    }
+                if (local) {
+                    credentialState = BrowserCredentialState.AVAILABLE
+                    return
+                }
+                if (!restoreForgotten && credentials.wasForgotten(companyId)) {
+                    credentialState = BrowserCredentialState.FORGOTTEN
+                    return
+                }
+                val source = CareerBrowserCredentialSource(connectionScope)
+                if (source.importCredentials(companyId, version, policy) {
+                        scopeCurrent() && credentials.saveImported(companyId, it, restoreForgotten)
+                    }
+                ) {
+                    credentialState = BrowserCredentialState.AVAILABLE
+                    return
+                }
+                credentialFailure = source.lastFailure?.userMessage
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+        }
+        credentialState = BrowserCredentialState.UNAVAILABLE
+    }
+
+    LaunchedEffect(metadataReady) {
+        if (metadataReady) loadCredentials(restoreForgotten = false)
+    }
 
     fun close() {
         if (closing) return
@@ -233,281 +289,138 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
     }
     BackHandler { back() }
 
-    fun reopen() {
-        if (scopeInvalid) {
-            close()
-            return
-        }
-        disposeBrowser()
-        detail = null
-        status = "マイページを読み込んでいます…"
-        suspended = false
-        foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-        if (foreground) sessionGate.resume()
-        sessionGate.allowAutomaticFill()
-        refresh++
+    fun target(): BrowserFillTarget? {
+        val browser = view?.takeIf { !it.isDisposed && it.pageReady } ?: return null
+        val url = browser.url ?: return null
+        val origin = careerBrowserDisplayOrigin(url) ?: return null
+        if (!foreground || closing || !scopeCurrent()) return null
+        return BrowserFillTarget(browser, browser.documentSequence, url, origin)
     }
 
-    fun requestFill(
-        browser: CareerBrowserWebView,
-        manual: Boolean = false,
+    fun isCurrent(target: BrowserFillTarget): Boolean =
+        foreground && !closing && scopeCurrent() && view === target.browser &&
+            !target.browser.isDisposed && target.browser.pageReady &&
+            target.browser.documentSequence == target.sequence && target.browser.url == target.url
+
+    suspend fun fill(
+        target: BrowserFillTarget,
+        manual: Boolean,
     ) {
-        val fillPolicy = policy ?: return
-        val company = current ?: return
-        if (!sessionGate.isForeground || closing || suspended || scopeInvalid || browser.isDisposed ||
-            view !== browser || !browser.allowsCredentialFill
-        ) {
+        if (!isCurrent(target)) return
+        if (manual && credentialState != BrowserCredentialState.AVAILABLE) {
+            status = "端末に保存するログイン情報を取得中…"
+            loadCredentials(restoreForgotten = true)
+        }
+        if (!isCurrent(target)) return
+        if (credentialState != BrowserCredentialState.AVAILABLE) {
+            if (manual) status = credentialFailure ?: "保存済みのログイン情報を取得できません。"
             return
         }
-        if (fillJob?.isActive == true || (!manual && !sessionGate.automaticFillAllowed)) return
-        if (requested && !passwordStepPending && !manual) return
-        // Credentials stay bound to the saved registered URL; the server never learns the landing page.
-        if (!fillPolicy.allowsFill(company.mypage?.portal_url)) {
-            status = "登録したログインURLと異なるため入力しません。企業の接続設定を確認してください。"
-            return
-        }
-        val documentToken = browser.documentToken?.takeIf { browser.allowsDocumentFill() }
-        if (documentToken == null) {
-            status =
-                if (browser.documentToken == null && fillPolicy.allowsFill(browser.url)) {
-                    "このページでは接続を安全に確認できません。開き直すか手動で入力してください。"
-                } else {
-                    "最初に開いたページとは異なるため入力しません。開き直すと最初のページで入力します。"
+        val registeredHost = registeredPolicy?.loginUrl?.host ?: return
+        val url = CareerBrowserPolicy.parse(target.url) ?: return
+        if (!manual && !careerBrowserAllowsAutomaticFill(registeredHost, url)) return
+        val result =
+            credentials.read(key.companyId).use { saved ->
+                if (saved == null || !saved.matches(registeredHost, version, authoritative) ||
+                    !isCurrent(target)
+                ) {
+                    return
                 }
-            return
+                target.browser.evaluateCareerBrowserScript(
+                    careerBrowserFillScript(target.origin, saved, overwrite = manual),
+                )
+            }
+        if (isCurrent(target)) {
+            if (result == "true") {
+                status = "ログイン情報を入力しました。"
+            } else if (manual) {
+                status = "入力できるログイン欄が見つかりません。"
+            }
         }
-        // The first landing (after the registered URL's redirects) is authorized for this document only.
-        val landing = browser.landing?.takeIf { it.token == documentToken }
-        if (manual) sessionGate.allowAutomaticFill()
-        val documentGeneration = generation
-        val fillEpoch = sessionGate.epoch
-        val passwordContinuation = passwordStepPending
-        fillJob =
-            coroutineScope.launch {
-                fun documentCurrent(): Boolean =
-                    sessionGate.isCurrent(fillEpoch) && !closing && !suspended && !scopeInvalid &&
-                        !browser.isDisposed && view === browser &&
-                        generation == documentGeneration && connectionScope == careerScope() &&
-                        browser.documentToken == documentToken && browser.allowsDocumentFill()
+    }
+
+    fun launchAction(
+        errorMessage: String,
+        block: suspend () -> Unit,
+    ) {
+        if (action != null) return
+        // Queue the action so its handle is installed before a synchronous completion.
+        action =
+            coroutineScope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    status = if (passwordContinuation) "パスワード欄を待っています。サイトの次へ進む操作をしてください。" else "ログイン入力欄を確認中…"
-                    var readiness =
-                        awaitCareerBrowserForm(
-                            browser,
-                            fillPolicy,
-                            documentToken,
-                            passwordContinuation,
-                            landing,
-                            ::documentCurrent,
-                        )
-                    if (!documentCurrent()) return@launch
-                    var selection: CareerBrowserLoginSelection? = null
-                    if (readiness == "\"ambiguous\"" || readiness == "\"unsupported\"") {
-                        suspend fun evaluate(script: String): String? {
-                            val value = CompletableDeferred<String>()
-                            if (!documentCurrent()) return null
-                            browser.evaluateJavascript(script) { value.complete(it) }
-                            return withTimeoutOrNull(3_000) { value.await() }?.takeIf { documentCurrent() }
-                        }
-                        status = "軽量モデルでログイン欄を特定中…"
-                        val snapshot =
-                            evaluate(CareerBrowserFill.candidateScript(fillPolicy, documentToken, landing))
-                                ?.let(CareerBrowserLoginSnapshot::parse)
-                        if (snapshot != null) {
-                            selection =
-                                source.locateLogin(
-                                    key.companyId,
-                                    company.mypage?.connection_version ?: 0,
-                                    fillPolicy,
-                                    snapshot,
-                                    ::documentCurrent,
-                                )
-                        }
-                        if (!documentCurrent()) return@launch
-                        if (selection == null) {
-                            status = source.lastFailure?.userMessage ?: "軽量モデルでログイン欄を特定できません。接続とモデル設定を確認してください。"
-                            return@launch
-                        }
-                        readiness = evaluate(
-                            CareerBrowserFill.readinessScript(
-                                fillPolicy,
-                                documentToken,
-                                passwordContinuation,
-                                selection,
-                                landing,
-                            ),
-                        ) ?: return@launch
-                    }
-                    val step =
-                        when (readiness) {
-                            "\"ready\"" -> {
-                                CareerBrowserFillStep.COMBINED
-                            }
-
-                            "\"ready_id\"" -> {
-                                CareerBrowserFillStep.IDENTIFIER
-                            }
-
-                            "\"ready_password\"" -> {
-                                if (passwordContinuation) CareerBrowserFillStep.PASSWORD else null
-                            }
-
-                            "\"ready_password_with_id\"" -> {
-                                if (passwordContinuation) CareerBrowserFillStep.PASSWORD_WITH_IDENTIFIER else null
-                            }
-
-                            else -> {
-                                null
-                            }
-                        }
-                    if (step == null) {
-                        status =
-                            if (passwordContinuation && readiness == "\"unsupported\"") {
-                                "パスワード欄へ進んだら上部の鍵ボタンで入力できます。別URLでは手動入力してください。"
-                            } else {
-                                browserFillStatus(readiness)
-                            }
-                        return@launch
-                    }
-                    requested = true
-                    status = "Hermesの保存済み接続を確認中…"
-                    val evaluation = CompletableDeferred<String>()
-                    val queued =
-                        source.fillCurrentDocument(
-                            key.companyId,
-                            company.mypage?.connection_version ?: 0,
-                            fillPolicy,
-                            ::documentCurrent,
-                        ) { credentials ->
-                            if (documentCurrent()) {
-                                browser.evaluateJavascript(
-                                    CareerBrowserFill.script(
-                                        fillPolicy,
-                                        credentials,
-                                        documentToken,
-                                        step,
-                                        selection,
-                                        landing,
-                                    ),
-                                ) {
-                                    evaluation.complete(it)
-                                }
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                    if (!documentCurrent()) return@launch
-                    if (!queued) {
-                        status = source.lastFailure?.userMessage ?: "ページが変わったため入力を止めました。鍵ボタンで再確認できます。"
-                        return@launch
-                    }
-                    val result = withTimeoutOrNull(3_000) { evaluation.await() }
-                    if (!documentCurrent()) return@launch
-                    when (result) {
-                        "\"filled_id\"" -> {
-                            passwordStepPending = true
-                            requested = false
-                        }
-
-                        "\"filled\"", "\"filled_password\"" -> {
-                            passwordStepPending = false
-                        }
-                    }
-                    status = browserFillStatus(result ?: "\"unsupported\"")
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    if (documentCurrent()) status = "自動入力を完了できません。鍵ボタンで再確認するか、手動入力してください。"
+                    block()
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    status = errorMessage
+                } finally {
+                    val ownJob = coroutineContext[Job]
+                    if (action === ownJob) action = null
                 }
             }
+        action?.start()
     }
 
-    fun requestAutomaticFill(browser: CareerBrowserWebView) {
-        if (sessionGate.shouldAutomaticallyFill(browser.documentToken != null, attempted, generation)) {
-            attempted = generation
-            requestFill(browser)
+    fun requestManualFill() {
+        val document = target() ?: return
+        val page = CareerBrowserPolicy.parse(document.url) ?: return
+        val registeredHost = registeredPolicy?.loginUrl?.host ?: return
+        if (careerBrowserAllowsAutomaticFill(registeredHost, page)) {
+            launchAction("ログイン情報を入力できません。") { fill(document, manual = true) }
+        } else {
+            confirmation = document
         }
     }
-    LaunchedEffect(passwordStepPending, generation, view) {
-        val epoch = sessionGate.epoch
-        if (passwordStepPending && sessionGate.isCurrent(epoch) && !suspended) {
-            delay(250)
-            if (sessionGate.isCurrent(epoch)) view?.let { requestFill(it) }
+
+    LaunchedEffect(view, pageRevision, foreground, credentialState) {
+        if (credentialState == BrowserCredentialState.AVAILABLE && action == null) {
+            try {
+                target()?.let { fill(it, manual = false) }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                status = "端末のログイン情報を読み込めません。"
+            }
         }
     }
-    // The lifecycle owner can outlive a refresh; always dispatch to this composition's callbacks.
-    val currentLifecycleObserver by rememberUpdatedState(
+
+    val observer by rememberUpdatedState(
         careerBrowserLifecycleObserver(
             pauseSession = {
-                if (sessionGate.isForeground) pausedDocument = view?.let { it.url to it.documentToken }
-                sessionGate.pause()
-                browserHost?.setForeground(false)
                 foreground = false
-                attempted = generation
-                val interrupted = fillJob?.isActive == true
-                cancelPendingFill()
-                if (interrupted) status = "自動入力を中断しました。続ける場合は鍵ボタンで入力できます。"
+                cancelAction()
+                browserHost?.setForeground(false)
             },
             resumeSession = {
-                // Recheck the connection synchronously, before any retained WebView resumes.
-                val valid = validateScope() && !closing && !suspended
-                if (valid) {
-                    sessionGate.resume()
-                    browserHost?.setForeground(true)
-                    // A background navigation must not inherit the previous password-step authority.
-                    val document = view?.let { it.url to it.documentToken }
-                    if (document != pausedDocument || view?.documentToken == null ||
-                        view?.allowsDocumentFill() != true
-                    ) {
-                        passwordStepPending = false
-                    }
-                    pausedDocument = null
-                }
-                foreground = valid
-                valid
+                foreground = validateScope() && !closing
+                browserHost?.setForeground(foreground)
             },
-            browser = { view },
-            onResumed = {
-                // Initial composition may finish loading before its Nav3 owner first reaches RESUMED.
-                // A real pause disarms automaticFillAllowed, so returning never revives cancelled work.
-                view?.let { requestAutomaticFill(it) }
-            },
-            disposeSession = {
-                sessionGate.pause()
-                foreground = false
-                disposeBrowser()
-            },
+            disposeSession = ::disposeBrowser,
         ),
     )
     DisposableEffect(lifecycle, key) {
-        val observer = LifecycleEventObserver { owner, event -> currentLifecycleObserver.onStateChanged(owner, event) }
-        lifecycle.addObserver(observer)
-        onDispose {
-            lifecycle.removeObserver(observer)
-            // AndroidView.onRelease owns actual removal. No secret-bearing work survives disposal.
-            currentLifecycleObserver.onStateChanged(lifecycleOwner, Lifecycle.Event.ON_PAUSE)
-        }
+        val listener = LifecycleEventObserver { owner, event -> observer.onStateChanged(owner, event) }
+        lifecycle.addObserver(listener)
+        onDispose { lifecycle.removeObserver(listener) }
     }
+
+    val policy = remember(openedUrl, restoreUrl) { CareerBrowserPolicy.create(restoreUrl ?: openedUrl) }
+    val canUsePage = target() != null && action == null
     val toolbarHeight = maxOf(56f, 36f * LocalDensity.current.fontScale + 8f).dp
     HermesScaffold(
-        title = { CareerBrowserTitle(current?.company?.title, activeOrigin) },
+        title = { CareerBrowserTitle(detail?.company?.title, activeOrigin) },
         topBarHeight = toolbarHeight,
         showShellMenu = false,
         pinTopBar = true,
         navigationIcon = NavIcon.Back { back() },
         drawerGesturesEnabled = false,
-        // Three long text actions do not fit beside the title at 360dp or large font sizes;
-        // keep the direct exit visible and move the other two actions, unchanged, into the menu.
         actions = {
             var menu by remember { mutableStateOf(false) }
             IconButton(
-                onClick = { view?.let { requestFill(it, manual = true) } },
-                enabled = view?.allowsDocumentFill() == true && foreground && !suspended,
+                onClick = ::requestManualFill,
+                enabled = canUsePage && version > 0 && credentialState != BrowserCredentialState.CHECKING,
             ) {
-                Icon(Icons.Outlined.Key, contentDescription = "Hermesの保存済みID・パスワードを入力")
+                Icon(Icons.Outlined.Key, contentDescription = "保存済みID・パスワードを入力")
             }
-            IconButton(onClick = { close() }) {
+            IconButton(onClick = ::close) {
                 Icon(Icons.Outlined.Close, contentDescription = "ブラウザを閉じる")
             }
             Box {
@@ -516,18 +429,12 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
-                        text = { Text("再読込") },
+                        text = { Text("再読み込み") },
                         leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
-                        enabled = view != null && foreground && !suspended && !scopeInvalid,
+                        enabled = view != null && foreground && !scopeInvalid,
                         onClick = {
                             menu = false
-                            if (validateScope()) {
-                                cancelPendingFill()
-                                generation++
-                                passwordStepPending = false
-                                status = "読み込み中…"
-                                view?.reloadCurrentPage()
-                            }
+                            if (validateScope()) view?.reloadCurrentPage()
                         },
                     )
                     DropdownMenuItem(text = { Text("進む") }, enabled = view?.canGoForward() == true, onClick = {
@@ -542,47 +449,57 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                             view?.let { browserHost?.closeTab(it) }
                         },
                     )
+                    DropdownMenuItem(
+                        text = { Text("エージェントに送る") },
+                        enabled = canUsePage,
+                        onClick = {
+                            menu = false
+                            val document = target() ?: return@DropdownMenuItem
+                            val page = CareerBrowserPolicy.parse(document.url) ?: return@DropdownMenuItem
+                            launchAction("ページを相談の下書きに追加できません。") {
+                                val title = document.browser.title
+                                val text =
+                                    document.browser.evaluateCareerBrowserScript(
+                                        careerBrowserPageTextScript(document.origin),
+                                    )
+                                if (!isCurrent(document)) return@launchAction
+                                val draft = careerBrowserPageDraft(title, page, text)
+                                if (draft == null) {
+                                    status = "ページから共有できる本文が見つかりません。"
+                                } else {
+                                    openCareerPageConversation(context, connectionScope, key.companyId, draft) {
+                                        isCurrent(document)
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("この端末の保存を削除") },
+                        enabled =
+                            credentialState != BrowserCredentialState.CHECKING &&
+                                credentialState != BrowserCredentialState.FORGOTTEN && action == null && !scopeInvalid,
+                        onClick = {
+                            menu = false
+                            forgetConfirmation = true
+                        },
+                    )
                     DropdownMenuItem(text = { Text("状態の詳細") }, onClick = {
                         menu = false
                         statusDetails = true
                     })
-                    DropdownMenuItem(text = { Text("自動入力を停止") }, onClick = {
-                        menu = false
-                        disposeBrowser()
-                        coroutineScope.launch {
-                            val revoked =
-                                try {
-                                    source.revoke(key.companyId)
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: Exception) {
-                                    false
-                                }
-                            status =
-                                if (revoked) {
-                                    "自動入力を停止し、この企業の一時許可を取り消しました。開き直すと自動入力を再開します。"
-                                } else {
-                                    "この画面の自動入力は停止しました。一時許可の取消を確認できません。通信を確認し、もう一度停止してください。"
-                                }
-                        }
-                    })
-                    DropdownMenuItem(
-                        text = { Text(if (scopeInvalid) "企業画面に戻る" else "開き直す") },
-                        onClick = {
-                            menu = false
-                            reopen()
-                        },
-                    )
                 }
             }
         },
     ) {
         Column(Modifier.fillMaxSize().testTag("mypage_browser")) {
-            CareerBrowserStatusBar(
-                status = status,
-                progress = pageProgress.takeIf { view != null && !suspended && it < 100 }?.let { it / 100f },
-                onShowDetails = { statusDetails = true },
-            )
+            if (status.isNotBlank() || pageProgress < 100) {
+                CareerBrowserStatusBar(
+                    status = status,
+                    progress = pageProgress.takeIf { view != null && it < 100 }?.let { it / 100f },
+                    onShowDetails = { statusDetails = true },
+                )
+            }
             if (tabLabels.size > 1) {
                 CareerBrowserTabStrip(
                     tabs = tabLabels,
@@ -592,158 +509,145 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                     onClose = { browserHost?.closeTab(it) },
                 )
             }
-            if (suspended) {
-                CareerBrowserNotice(
-                    icon = if (scopeInvalid) Icons.Outlined.LinkOff else Icons.Outlined.Public,
-                    title = if (scopeInvalid) "接続先が変わりました" else "ブラウザを閉じました",
-                    body =
-                        if (scopeInvalid) {
-                            "安全のためこの画面を閉じました。企業画面から開き直してください。"
-                        } else {
-                            "開き直すと保存済みの接続で自動入力を再開します。"
-                        },
-                    actionLabel = if (scopeInvalid) "企業画面に戻る" else "開き直す",
-                    onAction = { reopen() },
-                )
-            } else if (current != null && policy == null) {
-                CareerBrowserNotice(
-                    icon = Icons.Outlined.LinkOff,
-                    title = "このURLは開けません",
-                    body = "内部ブラウザはHTTPSのマイページだけを開きます。企業の接続設定でURLを確認してください。",
-                    actionLabel = "企業画面に戻る",
-                    onAction = { close() },
-                )
-            } else if (current == null) {
-                if (careerBrowserStatusTone(status) == CareerBrowserStatusTone.BUSY) {
-                    LoadingState(subtitle = "マイページを準備しています")
-                } else {
-                    CareerBrowserNotice(
-                        icon = Icons.Outlined.ErrorOutline,
-                        title = "マイページを開けません",
-                        body = status,
-                        actionLabel = "開き直す",
-                        onAction = { reopen() },
+            when {
+                scopeInvalid -> {
+                    EmptyState(
+                        icon = Icons.Outlined.LinkOff,
+                        title = "接続先が変わりました",
+                        subtitle = "現在のプロフィールの企業画面を確認してください。",
+                        actionLabel = "企業画面に戻る",
+                        onAction = ::close,
                     )
                 }
-            } else if (policy != null) {
-                androidx.compose.runtime.key(key, refresh, url) {
-                    val sessionRefresh = refresh
-                    AndroidView(
-                        modifier = Modifier.weight(1f),
-                        factory = { context ->
-                            lateinit var host: CareerBrowserHost
 
-                            fun updateAddress(browser: CareerBrowserWebView?) {
-                                activeOrigin = browser?.url?.let(::careerBrowserDisplayOrigin)
-                                pageProgress = browser?.takeUnless { it.isDisposed }?.progress ?: 100
-                                tabLabels =
-                                    host.tabs.map { tab ->
-                                        tab to (
-                                            tab.title?.takeIf { it.isNotBlank() }?.take(24)
-                                                ?: careerBrowserDisplayOrigin(tab.url).orEmpty().ifBlank { "新しいタブ" }
-                                        )
-                                    }
-                            }
-                            host =
-                                CareerBrowserHost(context) { selected ->
-                                    if (view !== selected) {
-                                        fileChooser.cancel()
-                                        cancelPendingFill()
-                                        generation++
-                                        passwordStepPending = false
-                                    }
-                                    view = selected
-                                    updateAddress(selected)
-                                }
-                            browserHost = host
-                            try {
-                                fun makeBrowser(popup: Boolean): CareerBrowserWebView =
-                                    CareerBrowserWebView(
-                                        context,
-                                        policy,
-                                        allowsCredentialFill = !popup,
-                                        onStarted = {},
-                                        onBlocked = {
-                                            status = "この移動または読込みは利用できません。HTTPS接続とサイトの対応を確認してください。"
-                                        },
-                                        onManualPage = {
-                                            status = "ページを読み込みました。"
-                                        },
-                                        onDownload = { request ->
-                                            status = careerBrowserStartDownload(context, policy, request)
-                                        },
-                                        onResubmissionRequired = {
-                                            status = "送信済みのフォームは再送しません。ページ内のリンクから移動してください。"
-                                        },
-                                        onStateChanged = { browser ->
-                                            if (host.activeBrowser === browser) updateAddress(browser)
-                                        },
-                                        onDocumentChanged = { browser ->
-                                            fileChooser.cancel(browser)
-                                            if (view === browser) {
-                                                generation++
-                                                cancelPendingFill()
-                                                status = "読み込み中…"
-                                            }
-                                        },
-                                        onChooseFile = { browser, callback, params ->
-                                            if (view === browser && foreground && validateScope()) {
-                                                fileChooser.show(browser, browser.documentSequence, callback, params)
-                                            } else {
-                                                false
-                                            }
-                                        },
-                                        onCreateTab = { opener, result ->
-                                            val opened = host.openPopup(opener, result) { makeBrowser(true) }
-                                            if (!opened) status = "新しいタブを開けません。一時タブは最大${CareerBrowserHost.MAX_TABS}枚です。"
-                                            opened
-                                        },
-                                        onCloseTab = { browser -> host.closeTab(browser) },
-                                        onGone = { browser ->
-                                            if (!host.closeTab(browser) && host.browser === browser) {
-                                                disposeBrowser()
-                                                status = "ブラウザを終了しました。開き直してください。"
-                                            }
-                                        },
-                                        onFinished = { browser, _ ->
-                                            if (view === browser && browser.allowsCredentialFill) {
-                                                if (!sessionGate.automaticFillAllowed) {
-                                                    status = "ページを読み込みました。自動入力は鍵ボタンで再開できます。"
-                                                } else {
-                                                    requestAutomaticFill(browser)
-                                                }
-                                            }
-                                        },
-                                    )
-                                val browser = makeBrowser(false)
-                                host.attachBrowser(browser)
-                                host.setForeground(foreground)
-                                browser.start()
-                            } catch (_: Exception) {
-                                host.disposeBrowser()
-                                browserHost = null
-                                view = null
-                                suspended = true
-                                status = "内部ブラウザを起動できません。Android System WebViewを確認して開き直してください。"
-                            }
-                            host
-                        },
-                        onRelease = { host ->
-                            // An outgoing composition must not cancel a newer browser's work.
-                            if (browserHost === host) {
-                                if (refresh == sessionRefresh) suspended = true
-                                cancelPendingFill()
-                                fileChooser.cancel()
-                                view = null
-                                browserHost = null
-                                tabLabels = emptyList()
-                                activeOrigin = null
-                                pageProgress = 100
-                            }
-                            host.disposeBrowser()
-                        },
-                        update = {},
+                policy == null && !metadataReady -> {
+                    LoadingState(subtitle = "マイページを準備しています")
+                }
+
+                policy == null -> {
+                    EmptyState(
+                        icon = Icons.Outlined.ErrorOutline,
+                        title = "マイページを開けません",
+                        subtitle =
+                            if (detail == null) {
+                                "企業の接続情報を取得できませんでした。"
+                            } else {
+                                "企業の接続設定でマイページのURLを確認してください。"
+                            },
+                        actionLabel = "閉じる",
+                        onAction = ::close,
                     )
+                }
+
+                else -> {
+                    androidx.compose.runtime.key(key, rendererRevision, policy.loginUrl) {
+                        AndroidView(
+                            modifier = Modifier.weight(1f),
+                            factory = { context ->
+                                lateinit var host: CareerBrowserHost
+
+                                fun updateAddress(browser: CareerBrowserWebView?) {
+                                    activeOrigin = browser?.url?.let(::careerBrowserDisplayOrigin)
+                                    pageProgress = browser?.takeUnless { it.isDisposed }?.progress ?: 100
+                                    tabLabels =
+                                        host.tabs.map { tab ->
+                                            tab to (
+                                                tab.title?.takeIf { it.isNotBlank() }?.take(24)
+                                                    ?: careerBrowserDisplayOrigin(tab.url).orEmpty().ifBlank { "新しいタブ" }
+                                            )
+                                        }
+                                }
+                                host =
+                                    CareerBrowserHost(context) { selected ->
+                                        if (view !== selected) {
+                                            fileChooser.cancel()
+                                            cancelAction()
+                                            pageRevision++
+                                        }
+                                        view = selected
+                                        updateAddress(selected)
+                                    }
+                                browserHost = host
+                                try {
+                                    fun makeBrowser(): CareerBrowserWebView =
+                                        CareerBrowserWebView(
+                                            context,
+                                            policy,
+                                            onStarted = {},
+                                            onBlocked = {
+                                                status = "この移動または読み込みを完了できません。"
+                                            },
+                                            onDownload = { request ->
+                                                status = careerBrowserStartDownload(context, policy, request)
+                                            },
+                                            onResubmissionRequired = {
+                                                status = "送信済みのフォームは再送しません。"
+                                            },
+                                            onStateChanged = { browser ->
+                                                if (host.activeBrowser === browser) updateAddress(browser)
+                                            },
+                                            onDocumentChanged = { browser ->
+                                                fileChooser.cancel(browser)
+                                                if (view === browser) {
+                                                    cancelAction()
+                                                    pageRevision++
+                                                    status = "読み込み中…"
+                                                }
+                                            },
+                                            onChooseFile = { browser, callback, params ->
+                                                if (view === browser && foreground && validateScope()) {
+                                                    fileChooser.show(
+                                                        browser,
+                                                        browser.documentSequence,
+                                                        callback,
+                                                        params,
+                                                    )
+                                                } else {
+                                                    false
+                                                }
+                                            },
+                                            onCreateTab = { opener, result ->
+                                                val opened = host.openPopup(opener, result, ::makeBrowser)
+                                                if (!opened) {
+                                                    status =
+                                                        "一時タブは最大${CareerBrowserHost.MAX_TABS}枚です。"
+                                                }
+                                                opened
+                                            },
+                                            onCloseTab = { browser -> host.closeTab(browser) },
+                                            onGone = {
+                                                if (browserHost === host) {
+                                                    restoreUrl =
+                                                        host.activeBrowser?.lastPageUrl ?: policy.loginUrl.toString()
+                                                    disposeBrowser()
+                                                    rendererRevision++
+                                                }
+                                            },
+                                            onFinished = { browser, _ ->
+                                                if (view === browser) {
+                                                    status = if (browser.pageReady) "ページを読み込みました。" else ""
+                                                    pageRevision++
+                                                }
+                                            },
+                                        )
+                                    val browser = makeBrowser()
+                                    host.attachBrowser(browser)
+                                    host.setForeground(foreground)
+                                    browser.start()
+                                } catch (_: Exception) {
+                                    host.disposeBrowser()
+                                    browserHost = null
+                                    view = null
+                                    status = "内部ブラウザを起動できません。Android System WebViewを確認してください。"
+                                }
+                                host
+                            },
+                            onRelease = { host ->
+                                if (browserHost === host) disposeBrowser() else host.disposeBrowser()
+                            },
+                            update = {},
+                        )
+                    }
                 }
             }
         }
@@ -756,8 +660,8 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(LocalSpacing.current.md)) {
                     CareerBrowserDetailRow("接続先", activeOrigin ?: "確認中")
-                    CareerBrowserDetailRow("状態", status)
-                    source.transportWarning?.let { CareerBrowserDetailRow("Hermesサーバーとの通信", it) }
+                    CareerBrowserDetailRow("状態", status.ifBlank { "ページを表示中" })
+                    credentialFailure?.let { CareerBrowserDetailRow("ログイン情報", it) }
                 }
             },
             confirmButton = {
@@ -765,7 +669,53 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
             },
         )
     }
+    confirmation?.let { document ->
+        AlertDialog(
+            onDismissRequest = { confirmation = null },
+            title = { Text("この接続先にログイン情報を入力しますか？") },
+            text = { Text(document.origin) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmation = null
+                    launchAction("ログイン情報を入力できません。") { fill(document, manual = true) }
+                }) { Text("今回だけ入力") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmation = null }) { Text("キャンセル") }
+            },
+        )
+    }
+    if (forgetConfirmation) {
+        AlertDialog(
+            onDismissRequest = { forgetConfirmation = false },
+            title = { Text("この端末のログイン情報を削除しますか？") },
+            text = { Text("サーバーの巡回用設定は保持されます。鍵ボタンを押すと、この端末にもう一度保存できます。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    forgetConfirmation = false
+                    launchAction("端末のログイン情報を削除できません。") {
+                        if (validateScope()) {
+                            credentials.forget(key.companyId)
+                            credentialState = BrowserCredentialState.FORGOTTEN
+                            credentialFailure = null
+                            status = "この端末のログイン情報を削除しました。"
+                        }
+                    }
+                }) { Text("削除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { forgetConfirmation = false }) { Text("キャンセル") }
+            },
+        )
+    }
 }
+
+private suspend fun CareerBrowserWebView.evaluateCareerBrowserScript(script: String): String? =
+    withTimeoutOrNull(3_000) {
+        suspendCancellableCoroutine { continuation ->
+            evaluateJavascript(script) { continuation.resume(it) { _, _, _ -> } }
+        }
+    }
 
 /** One compact company/address block instead of two full-width header rows. */
 @Composable
@@ -781,7 +731,7 @@ internal fun CareerBrowserTitle(
             overflow = TextOverflow.Ellipsis,
         )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (origin != null) {
+            if (origin?.startsWith("https://") == true) {
                 Icon(
                     Icons.Outlined.Lock,
                     contentDescription = "HTTPS",
@@ -941,53 +891,6 @@ private fun CareerBrowserTabStrip(
     }
 }
 
-/** Centered, flat state for a closed or unusable browser: shaped icon, short title, one action. */
-@Composable
-private fun CareerBrowserNotice(
-    icon: ImageVector,
-    title: String,
-    body: String,
-    actionLabel: String,
-    onAction: () -> Unit,
-) {
-    val spacing = LocalSpacing.current
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(
-            Modifier
-                .verticalScroll(rememberScrollState())
-                .widthIn(max = 420.dp)
-                .padding(horizontal = spacing.xl, vertical = spacing.xxl),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
-                Modifier
-                    .size(72.dp)
-                    .clip(MaterialShapes.Cookie9Sided.toShape())
-                    .background(MaterialTheme.colorScheme.secondaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(icon, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
-            }
-            Spacer(Modifier.height(spacing.lg))
-            Text(
-                title,
-                style = MaterialTheme.typography.titleLargeEmphasized,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(spacing.sm))
-            Text(
-                body,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(spacing.xl))
-            Button(onClick = onAction, shapes = ButtonDefaults.shapes()) { Text(actionLabel) }
-        }
-    }
-}
-
 @Composable
 private fun CareerBrowserDetailRow(
     label: String,
@@ -999,64 +902,20 @@ private fun CareerBrowserDetailRow(
     }
 }
 
-/** Poll only metadata, never retain credentials while waiting for a portal's dynamic form. */
-internal suspend fun awaitCareerBrowserForm(
-    browser: CareerBrowserWebView,
-    policy: CareerBrowserPolicy,
-    documentToken: String,
-    allowPasswordOnly: Boolean = false,
-    landing: CareerBrowserLanding? = null,
-    isCurrent: () -> Boolean,
-): String =
-    withTimeoutOrNull(10_000) wait@{
-        repeat(40) {
-            if (!isCurrent()) return@wait "\"blocked\""
-            val result =
-                withTimeoutOrNull(1_000) {
-                    suspendCancellableCoroutine<String> { continuation ->
-                        if (!isCurrent()) {
-                            continuation.resume("\"blocked\"") { _, _, _ -> }
-                        } else {
-                            browser.evaluateJavascript(
-                                CareerBrowserFill.readinessScript(
-                                    policy,
-                                    documentToken,
-                                    allowPasswordOnly,
-                                    landing = landing,
-                                ),
-                            ) { value ->
-                                if (continuation.isActive) continuation.resume(value) { _, _, _ -> }
-                            }
-                        }
-                    }
-                } ?: return@wait "\"unsupported\""
-            if (!isCurrent()) return@wait "\"blocked\""
-            if (result != "\"pending\"") return@wait result
-            delay(250)
-        }
-        "\"pending\""
-    } ?: "\"pending\""
-
 /** App switching suspends work, not the document. Destruction remains an explicit ownership event. */
 internal fun careerBrowserLifecycleObserver(
     pauseSession: () -> Unit,
-    resumeSession: () -> Boolean,
-    browser: () -> CareerBrowserWebView?,
+    resumeSession: () -> Unit,
     disposeSession: () -> Unit,
-    onResumed: () -> Unit = {},
 ): LifecycleEventObserver =
     LifecycleEventObserver { _, event ->
         when (event) {
             Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                 pauseSession()
-                browser()?.takeUnless { it.isDisposed }?.onPause()
             }
 
             Lifecycle.Event.ON_RESUME -> {
-                if (resumeSession()) {
-                    browser()?.takeUnless { it.isDisposed }?.onResume()
-                    onResumed()
-                }
+                resumeSession()
             }
 
             Lifecycle.Event.ON_DESTROY -> {
@@ -1068,24 +927,3 @@ internal fun careerBrowserLifecycleObserver(
             }
         }
     }
-
-internal fun browserFillStatus(result: String): String =
-    when (result) {
-        "\"filled_id\"" -> "IDを入力しました。サイトの次へ進む操作後、パスワード欄を確認します。"
-        "\"filled_password\"" -> "パスワードを入力しました。内容を確認し、ログインボタンを押してください。"
-        "\"filled\"" -> "入力欄に値を設定しました。IDとパスワードの欄を確認してログインボタンを押してください。"
-        "\"occupied\"" -> "入力済みの値を保持しています。ログインボタンはご自身で押してください。"
-        "\"pending\"" -> "ログイン入力欄がまだ見つかりません。表示後に鍵ボタンで再確認できます。"
-        "\"ambiguous\"" -> "ログイン欄を一意に特定できないため入力していません。手動で入力してください。"
-        "\"unsafe_action\"" -> "開いたログインページと同じ送信先か確認できないため入力していません。手動で入力してください。"
-        "\"blocked\"", "\"changed\"" -> "ページまたは入力欄が変わったため入力を止めました。鍵ボタンで再確認できます。"
-        "\"not_retained\"" -> "サイトが入力値を保持できませんでした。手動で入力してください。"
-        else -> "このログインフォームには自動入力できません。手動で入力してください。"
-    }
-
-/** Show the actual tab's HTTPS origin, never a login-token-bearing path/query or stale initial host. */
-internal fun careerBrowserDisplayOrigin(value: String?): String? {
-    val uri = value?.let(Uri::parse) ?: return null
-    if (uri.scheme != "https" || uri.host.isNullOrBlank()) return null
-    return "https://${uri.host}${if (uri.port != -1 && uri.port != 443) ":${uri.port}" else ""}"
-}

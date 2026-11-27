@@ -42,7 +42,6 @@ import com.m57.hermescontrol.data.local.AppScope
 import com.m57.hermescontrol.theme.LocalSpacing
 import com.m57.hermescontrol.ui.common.PrimaryPillButton
 import kotlinx.coroutines.launch
-import java.net.URI
 
 internal val CareerMailItem.readIdentity: String get() = "source:mail:$account_id:$message_id"
 
@@ -79,11 +78,11 @@ internal fun CompanyPortalActions(
         detail.links
             .filter { it.data.text("type") == "MyPage" }
             .map { it.data.text("label").orEmpty() to it.data.text("url").orEmpty() }
-            .filter { validCompanyUrl(it.second) }
+            .filter { CareerBrowserPolicy.parse(it.second) != null }
             .ifEmpty {
                 detail.mypage
                     ?.portal_url
-                    ?.takeIf(::validCompanyUrl)
+                    ?.takeIf { CareerBrowserPolicy.parse(it) != null }
                     ?.let { listOf("マイページ" to it) }
                     .orEmpty()
             }
@@ -108,7 +107,10 @@ internal fun CompanyPortalActions(
                     TextButton(onClick = open, modifier = action) { Text("マイページを開く") }
                 }
                 Text(
-                    listOf(label, URI(url).host).filter { it.isNotBlank() }.joinToString(" · "),
+                    listOf(
+                        label,
+                        careerBrowserDisplayOrigin(url).orEmpty(),
+                    ).filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

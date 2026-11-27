@@ -148,7 +148,6 @@ class CareerBrowserCredentialDiagnosticsTest {
             respond(200, target(""""approval_id":"${"a".repeat(64)}","expires_in":60,"requires_confirmation":false"""))
             advanceUntilIdle()
             assertFalse(checkNotNull(result.await()).requiresConfirmation)
-            assertTrue(checkNotNull(source.transportWarning).contains("HTTP"))
         }
 
     @Test
@@ -171,7 +170,6 @@ class CareerBrowserCredentialDiagnosticsTest {
             respond(200, target(""""approval_id":"${"a".repeat(64)}","expires_in":60,"requires_confirmation":true"""))
             advanceUntilIdle()
             assertTrue(checkNotNull(result.await()).requiresConfirmation)
-            assertTrue(checkNotNull(approved.transportWarning).contains("Tailscale"))
         }
 
     @Test
@@ -277,20 +275,17 @@ class CareerBrowserCredentialDiagnosticsTest {
             respond(403, """{"detail":{"code":"browser_credentials_disabled"}}""")
             advanceUntilIdle()
             assertNull(failed.await())
-            val prepared = async { source.prepare("dummy-company", 1, policy) }
-            advanceUntilIdle()
-            assertNull(source.lastFailure)
-            respond(200, target(""""approval_id":"${"a".repeat(64)}","expires_in":60,"requires_confirmation":false"""))
-            advanceUntilIdle()
-            val approval = checkNotNull(prepared.await())
             var owned: CareerBrowserCredentials? = null
             val used =
                 async {
-                    source.use("dummy-company", 1, policy, approval) {
+                    source.importCredentials("dummy-company", 1, policy) {
                         owned = it
                         true
                     }
                 }
+            advanceUntilIdle()
+            assertNull(source.lastFailure)
+            respond(200, target(""""approval_id":"${"a".repeat(64)}","expires_in":60,"requires_confirmation":false"""))
             advanceUntilIdle()
             assertTrue(
                 request.captured.url.encodedPath
@@ -301,26 +296,21 @@ class CareerBrowserCredentialDiagnosticsTest {
             assertTrue(used.await())
             assertNull(source.lastFailure)
             assertTrue(checkNotNull(owned).password.all { it == '\u0000' })
-            assertFalse(source.use("dummy-company", 1, policy, approval) { error("must not replay") })
-            assertEquals(CareerBrowserCredentialFailure.APPROVAL_REQUIRED, source.lastFailure)
         }
 
     @Test
     fun changedResponseTargetNeverReachesInput() =
         runTest(dispatcher) {
             val source = source()
-            val prepared = async { source.prepare("dummy-company", 1, policy) }
+            val used =
+                async {
+                    source.importCredentials("dummy-company", 1, policy) { error("must not save a changed target") }
+                }
             advanceUntilIdle()
             respond(
                 200,
                 target(""""approval_id":"${"a".repeat(64)}","expires_in":60,"requires_confirmation":false"""),
             )
-            advanceUntilIdle()
-            val approval = checkNotNull(prepared.await())
-            val used =
-                async {
-                    source.use("dummy-company", 1, policy, approval) { error("must not fill a changed target") }
-                }
             advanceUntilIdle()
             val credentials = target(""""login_id":"synthetic-user","password":"synthetic-password"""")
             respond(200, credentials.replace("\"connection_version\":1", "\"connection_version\":2"))

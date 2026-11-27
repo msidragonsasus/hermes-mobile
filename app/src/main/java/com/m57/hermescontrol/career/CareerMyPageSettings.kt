@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
@@ -33,7 +34,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.m57.hermescontrol.theme.LocalSpacing
 import com.m57.hermescontrol.ui.common.HermesTextField
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -62,6 +65,10 @@ internal fun CompanyMyPageSettings(
     onFormEdit: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val connectionScope = careerScope()
+    val browserCredentials =
+        remember(context, connectionScope) { CareerBrowserCredentialStore(context, connectionScope) }
     val json = remember { Json { ignoreUnknownKeys = true } }
     val client = repository ?: remember(detail.company.id) { CareerCompanyRepository() }
     var savedConnection by remember(detail.company.id) { mutableStateOf<CareerMyPage?>(null) }
@@ -80,12 +87,12 @@ internal fun CompanyMyPageSettings(
                     .orEmpty(),
         )
     }
-    var loginDraft by rememberSaveable(detail.company.id) { mutableStateOf("") }
+    var loginDraft by remember(detail.company.id) { mutableStateOf("") }
     val login = sharedLogin ?: loginDraft
     // A saved-account read may arrive after this form. Draft edits and manual account selection keep this key.
     // The parent retains its login draft when a lazy item leaves composition. Retain the
     // comparison baseline too, so returning to the form cannot hide Save for that draft.
-    var originalSharedLogin by rememberSaveable(detail.company.id, sharedLoginReadKey) { mutableStateOf(sharedLogin) }
+    var originalSharedLogin by remember(detail.company.id, sharedLoginReadKey) { mutableStateOf(sharedLogin) }
     val loginEdited = sharedLogin != originalSharedLogin
     var password by remember(detail.company.id, sharedAccountKey) { mutableStateOf("") }
     val pendingEnabled =
@@ -264,6 +271,8 @@ internal fun CompanyMyPageSettings(
                                 onBusyChanged(true)
                                 feedback = null
                                 reloadOffered = false
+                                val submittedLogin = login
+                                val submittedPassword = password
                                 scope.launch {
                                     var acknowledged = false
                                     try {
@@ -274,8 +283,8 @@ internal fun CompanyMyPageSettings(
                                                     put("company_id", detail.company.id)
                                                     put("expected_version", connection.connection_version)
                                                     put("url", url.trim())
-                                                    put("login_id", login)
-                                                    put("password", password)
+                                                    put("login_id", submittedLogin)
+                                                    put("password", submittedPassword)
                                                     put("enabled", enabled)
                                                 },
                                             )
@@ -286,14 +295,39 @@ internal fun CompanyMyPageSettings(
                                         savedEnabled = enabled
                                         originalSharedLogin = sharedLogin
                                         onDirty("mypage-bot", false)
-                                        savedConnection =
-                                            json.decodeFromJsonElement(result.getValue("mypage"))
+                                        val saved: CareerMyPage = json.decodeFromJsonElement(result.getValue("mypage"))
+                                        savedConnection = saved
+                                        val browserSaved =
+                                            try {
+                                                val host =
+                                                    checkNotNull(
+                                                        CareerBrowserPolicy.parse(saved.portal_url),
+                                                    ).host
+                                                withContext(NonCancellable) {
+                                                    browserCredentials.saveSettings(
+                                                        detail.company.id,
+                                                        host,
+                                                        connection.connection_version,
+                                                        saved.connection_version,
+                                                        submittedLogin,
+                                                        submittedPassword,
+                                                    )
+                                                }
+                                                true
+                                            } catch (error: Exception) {
+                                                if (error is CancellationException) throw error
+                                                false
+                                            }
                                         onPortalUrlSaved(url.trim())
                                         feedback =
                                             try {
                                                 onCredentialsSaved()
                                                 localLoginSavePending = false
-                                                "保存しました。「今すぐ確認」で確認を始められます。"
+                                                if (browserSaved) {
+                                                    "保存しました。「今すぐ確認」で確認を始められます。"
+                                                } else {
+                                                    "接続設定は保存しました。端末のブラウザ用ログイン情報は、マイページを開いて取得できます。"
+                                                }
                                             } catch (error: Exception) {
                                                 if (error is CancellationException) throw error
                                                 localLoginSavePending = true

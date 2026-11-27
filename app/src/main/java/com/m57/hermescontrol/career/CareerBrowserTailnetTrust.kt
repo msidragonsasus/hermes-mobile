@@ -24,9 +24,7 @@ internal class CareerBrowserTailnetTrust(
         listOf(
             "browser-access/prepare",
             "browser-credentials",
-            "browser-access/revoke",
             "login-id",
-            "browser-login-locate",
         ).mapNotNull { endpoint?.credentialRequestUrl(it) }.toSet()
     val enabled: Boolean = endpoint != null && base == endpoint
     private val fingerprint = if (enabled) fingerprint(sessionCookie) else null

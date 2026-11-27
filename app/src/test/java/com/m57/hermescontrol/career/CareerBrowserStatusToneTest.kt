@@ -14,7 +14,7 @@ class CareerBrowserStatusToneTest {
     fun failuresNeedAttentionEvenWhenTheyMentionLoading() {
         assertEquals(
             CareerBrowserStatusTone.ATTENTION,
-            careerBrowserStatusTone("ブラウザを閉じました。開き直すと保存済みの接続で自動入力を再開します。"),
+            careerBrowserStatusTone("接続先またはプロフィールが変わりました。"),
         )
         assertEquals(
             CareerBrowserStatusTone.ATTENTION,

@@ -6,8 +6,6 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
@@ -22,38 +20,10 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import okhttp3.Call
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import java.io.ByteArrayInputStream
-import java.io.FilterInputStream
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
-
-/** Keep the site's own policies; a synthetic same-origin CSP breaks modern portals and SSO. */
-internal fun careerBrowserResponseHeaders(
-    origin: Map<String, List<String>>,
-    token: String,
-): Map<String, String> {
-    val replaced = setOf("set-cookie", "content-encoding", "content-length", "cache-control", "server-timing")
-    return origin
-        .filterKeys { it.lowercase() !in replaced }
-        .mapValues { it.value.joinToString(", ") }
-        .toMutableMap()
-        .apply {
-            this["Cache-Control"] = "no-store"
-            this["Server-Timing"] = "hermes;desc=\"$token\""
-        }
-}
 
 /** One root session owns the WebView jar; children share it without acquiring or releasing this lease. */
 internal object CareerBrowserLease {
@@ -97,11 +67,8 @@ internal class CareerBrowserWebView(
     private val onStarted: () -> Unit,
     private val onFinished: (CareerBrowserWebView, String?) -> Unit,
     private val onBlocked: () -> Unit,
-    private val onManualPage: () -> Unit,
     private val onGone: (CareerBrowserWebView) -> Unit,
-    networkClient: OkHttpClient? = null,
     private val onResubmissionRequired: () -> Unit = onBlocked,
-    internal val allowsCredentialFill: Boolean = true,
     private val onStateChanged: (CareerBrowserWebView) -> Unit = {},
     private val onCreateTab: (CareerBrowserWebView, Message) -> Boolean = { _, _ -> false },
     private val onCloseTab: (CareerBrowserWebView) -> Unit = {},
@@ -120,49 +87,16 @@ internal class CareerBrowserWebView(
     internal var documentSequence: Long = 0
         private set
     private var sessionChild = false
-    private val mainHandler = Handler(Looper.getMainLooper())
     private var leased = false
     private var started = false
-    private val redirects = AtomicInteger(0)
-    private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
-    private val openResponses = ConcurrentHashMap.newKeySet<Response>()
-    private val cookieOperations = Any()
-
-    private class NativeDocument(
-        val url: String,
-        val token: String,
-        val request: Long,
-    )
-
-    private val nativeDocument = AtomicReference<NativeDocument?>(null)
-    private val landingChain = CareerBrowserLandingChain()
-
-    @Volatile
-    var documentToken: String? = null
+    internal var lastPageUrl: String? = null
         private set
-
-    /** This root session's first landing document, if it is still the current one. */
-    internal val landing: CareerBrowserLanding?
-        get() = landingChain.landing
-
-    /** Main thread only: whether the current document may receive the registered credentials. */
-    internal fun allowsDocumentFill(): Boolean =
-        allowsCredentialFill && !disposed && policy.allowsDocumentFill(url, documentToken, landing)
-
-    private var discardRedirectHistory = false
-    private val network =
-        networkClient ?: OkHttpClient
-            .Builder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .retryOnConnectionFailure(false)
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .build()
+    private var pageFailed = false
+    internal var pageReady = false
+        private set
 
     init {
         WebView.setWebContentsDebuggingEnabled(false)
-        CareerBrowserServiceWorkerGuard.install()
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         isSaveEnabled = false
         isSaveFromParentEnabled = false
@@ -181,7 +115,7 @@ internal class CareerBrowserWebView(
             allowFileAccessFromFileURLs = false
             @Suppress("DEPRECATION")
             allowUniversalAccessFromFileURLs = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             safeBrowsingEnabled = true
             domStorageEnabled = true
             useWideViewPort = true
@@ -254,9 +188,9 @@ internal class CareerBrowserWebView(
                     request: WebResourceRequest,
                 ): Boolean {
                     if (disposed) return true
-                    if (request.url.toString() == "about:blank") return false
-                    val blocked = !policy.allowsNavigation(request.url.toString())
-                    if (blocked) onBlocked()
+                    // Ignore external schemes. File chooser content URIs still work for uploads.
+                    val blocked = !CareerBrowserPolicy.allowsPage(request.url.toString())
+                    if (blocked && request.isForMainFrame) onBlocked()
                     return blocked
                 }
 
@@ -266,13 +200,14 @@ internal class CareerBrowserWebView(
                     favicon: Bitmap?,
                 ) {
                     if (disposed) return
-                    documentToken = null
-                    landingChain.documentStarted()
+                    pageReady = false
+                    pageFailed = false
                     documentSequence++
                     onDocumentChanged(this@CareerBrowserWebView)
                     onStarted()
                     onStateChanged(this@CareerBrowserWebView)
-                    if (url != "about:blank" && !policy.allowsNavigation(url)) {
+                    if (policy.allowsNavigation(url)) lastPageUrl = url
+                    if (!CareerBrowserPolicy.allowsPage(url)) {
                         stopLoading()
                         onBlocked()
                     }
@@ -282,51 +217,11 @@ internal class CareerBrowserWebView(
                     view: WebView,
                     url: String?,
                 ) {
-                    if (disposed) return
-                    val candidate = nativeDocument.get()
-                    val served = candidate?.takeIf { url == it.url && nativeDocument.compareAndSet(it, null) }
-                    if (served != null && url == served.url && policy.allowsNavigation(url)) {
-                        documentToken = served.token
-                        // Only the initial load's own document can become the landing; it is never re-granted.
-                        landingChain.grant(served.request, url, served.token)
-                        if (discardRedirectHistory) {
-                            clearHistory()
-                            discardRedirectHistory = false
-                        }
-                        onStateChanged(this@CareerBrowserWebView)
-                        onFinished(this@CareerBrowserWebView, url)
-                    } else {
-                        onStateChanged(this@CareerBrowserWebView)
-                        if (!disposed && redirects.get() == 0 && policy.allowsNavigation(url)) onManualPage()
-                    }
-                }
-
-                override fun shouldInterceptRequest(
-                    view: WebView,
-                    request: WebResourceRequest,
-                ): WebResourceResponse? {
-                    val url = request.url.toString()
-                    val mainFrameRequest =
-                        if (request.isForMainFrame) {
-                            nativeDocument.set(null)
-                            documentToken = null
-                            landingChain.request(url, request.method)
-                        } else {
-                            0L
-                        }
-                    if (disposed) return blockedResponse()
-                    if (url == "about:blank") return null
-                    if (!request.isForMainFrame && (url.startsWith("data:") || url.startsWith("blob:"))) return null
-                    if (!policy.allowsResource(url)) return blockedResponse()
-                    if (request.isForMainFrame && !policy.allowsNavigation(url)) return blockedResponse()
-                    // Only registered-scope GETs and the initial load's redirect chain need the native document
-                    // identity for autofill. Other documents, frames and resources use the normal Chromium stack.
-                    if (!allowsCredentialFill || !request.isForMainFrame || request.method != "GET" ||
-                        !(policy.allowsFill(url) || landingChain.continues(mainFrameRequest))
-                    ) {
-                        return null
-                    }
-                    return document(url, view, request.requestHeaders, mainFrameRequest)
+                    if (disposed || url != view.url || !policy.allowsNavigation(url)) return
+                    // No main-frame interception or HTTP status handler: Chromium renders the response.
+                    pageReady = !pageFailed
+                    onStateChanged(this@CareerBrowserWebView)
+                    onFinished(this@CareerBrowserWebView, url)
                 }
 
                 override fun doUpdateVisitedHistory(
@@ -334,7 +229,10 @@ internal class CareerBrowserWebView(
                     url: String?,
                     isReload: Boolean,
                 ) {
-                    if (!disposed) onStateChanged(this@CareerBrowserWebView)
+                    if (!disposed) {
+                        if (policy.allowsNavigation(url)) lastPageUrl = url
+                        onStateChanged(this@CareerBrowserWebView)
+                    }
                 }
 
                 override fun onReceivedSslError(
@@ -343,7 +241,10 @@ internal class CareerBrowserWebView(
                     error: SslError,
                 ) {
                     handler.cancel()
-                    if (!disposed) onBlocked()
+                    if (!disposed && error.url == view.url) {
+                        pageFailed = true
+                        onBlocked()
+                    }
                 }
 
                 override fun onFormResubmission(
@@ -361,7 +262,7 @@ internal class CareerBrowserWebView(
                     request: WebResourceRequest,
                     error: WebResourceError,
                 ) {
-                    if (!disposed && request.isForMainFrame) onBlocked()
+                    if (!disposed && request.isForMainFrame) pageFailed = true
                 }
 
                 override fun onReceivedHttpAuthRequest(
@@ -412,11 +313,7 @@ internal class CareerBrowserWebView(
                     removeAllCookies {
                         runCatching {
                             flush()
-                            if (!disposed) {
-                                // Popups never start(); only this root's initial load may reach a landing.
-                                if (allowsCredentialFill) landingChain.begin(policy.loginUrl.toString())
-                                loadUrl(policy.loginUrl.toString())
-                            }
+                            if (!disposed) loadUrl(policy.loginUrl.toString())
                         }.onFailure { if (!disposed) onBlocked() }
                     }
                 }
@@ -434,147 +331,17 @@ internal class CareerBrowserWebView(
 
     fun reloadCurrentPage() {
         if (disposed || (!leased && !sessionChild)) return
-        documentToken = null
-        nativeDocument.set(null)
-        landingChain.end()
-        redirects.set(0)
+        pageReady = false
         reload()
     }
 
-    private fun document(
-        url: String,
-        view: WebView,
-        requestHeaders: Map<String, String>,
-        mainFrameRequest: Long,
-    ): WebResourceResponse {
-        var awaiting: Response? = null
-        var activeCall: Call? = null
-        try {
-            val request = Request.Builder().url(url)
-            for (name in listOf("User-Agent", "Accept", "Accept-Language")) {
-                requestHeaders.entries.firstOrNull { it.key.equals(name, true) }?.let { request.header(name, it.value) }
-            }
-            val call =
-                synchronized(cookieOperations) {
-                    if (disposed) return blockedResponse()
-                    CookieManager.getInstance().getCookie(url)?.let { request.header("Cookie", it) }
-                    network.newCall(request.build()).also {
-                        activeCalls.add(it)
-                        activeCall = it
-                    }
-                }
-            // Registered before leaving the disposal lock, even if execute() has not started yet.
-            val response = call.execute()
-            awaiting = response
-            openResponses.add(response)
-            if (disposed) {
-                return blockedResponse()
-            }
-            synchronized(cookieOperations) {
-                if (!disposed) {
-                    response.headers.values("Set-Cookie").forEach { CookieManager.getInstance().setCookie(url, it) }
-                }
-            }
-            if (response.isRedirect) {
-                val next =
-                    response.header("Location")?.let {
-                        response.request.url
-                            .resolve(it)
-                            ?.toString()
-                    }
-                closeResponse(response)
-                mainHandler.post {
-                    if (!disposed && redirects.incrementAndGet() <= 5 && policy.allowsNavigation(next)) {
-                        // Server redirects of the initial load stay in its landing chain; nothing else joins.
-                        landingChain.redirect(mainFrameRequest, next)
-                        discardRedirectHistory = true
-                        view.loadUrl(checkNotNull(next))
-                    } else if (!disposed) {
-                        onBlocked()
-                    }
-                }
-                return blockedResponse()
-            }
-            redirects.set(0)
-            val body =
-                response.body ?: run {
-                    closeResponse(response)
-                    return blockedResponse()
-                }
-            val type = body.contentType()
-            if (type?.subtype != "html" && type?.subtype != "xhtml+xml") {
-                closeResponse(response)
-                mainHandler.post { if (!disposed) onBlocked() }
-                return blockedResponse()
-            }
-            val stream =
-                object : FilterInputStream(body.byteStream()) {
-                    override fun close() {
-                        super.close()
-                        closeResponse(response)
-                    }
-                }
-            val token = UUID.randomUUID().toString()
-            val headers = careerBrowserResponseHeaders(response.headers.toMultimap(), token)
-            if (disposed) return blockedResponse()
-            nativeDocument.set(NativeDocument(url, token, mainFrameRequest))
-            val result =
-                WebResourceResponse(
-                    type.toString().substringBefore(';'),
-                    type.charset()?.name(),
-                    response.code,
-                    response.message.ifBlank { "Response" },
-                    headers,
-                    stream,
-                )
-            awaiting = null
-            return result
-        } catch (_: Exception) {
-            mainHandler.post { if (!disposed) onBlocked() }
-            return blockedResponse()
-        } finally {
-            awaiting?.let(::closeResponse)
-            activeCall?.let(activeCalls::remove)
-        }
-    }
-
-    private fun closeResponse(response: Response) {
-        openResponses.remove(response)
-        response.close()
-    }
-
     fun dispose() {
-        synchronized(cookieOperations) {
-            if (disposed) return
-            disposed = true
-        }
-        documentToken = null
-        landingChain.end()
+        if (disposed) return
+        disposed = true
+        pageReady = false
         documentSequence++
         onDocumentChanged(this)
-        nativeDocument.set(null)
-        val completion = if (leased) CareerBrowserLeaseCompletion { CareerBrowserLease.release(this) } else null
         runCatching { stopLoading() }
-        // Cancellation and response/TLS socket closure may perform network I/O. Never run
-        // them on the UI thread, nor in a coroutine cancelled with this outgoing screen.
-        // Invalidating disposed above prevents new call registration and document cookie access.
-        runCatching {
-            scheduleCareerBrowserNetworkCleanup(
-                listOf(
-                    { activeCalls.forEach { runCatching { it.cancel() } } },
-                    { network.dispatcher.cancelAll() },
-                    {
-                        openResponses.forEach { runCatching { it.close() } }
-                        openResponses.clear()
-                    },
-                    { network.connectionPool.evictAll() },
-                    { network.dispatcher.executorService.shutdown() },
-                ),
-                onComplete = {
-                    if (completion != null) mainHandler.post { completion.transportFinished() }
-                },
-            )
-        }
         runCatching { clearHistory() }
         if (leased) {
             runCatching { clearCache(true) }
@@ -584,22 +351,11 @@ internal class CareerBrowserWebView(
         runCatching { destroy() }
         CareerBrowserLease.cancel(this)
         if (leased) {
-            runCatching {
-                CookieManager.getInstance().removeAllCookies {
-                    runCatching { CookieManager.getInstance().flush() }
-                        .onSuccess { completion?.cookiesFinished() }
-                }
+            val cookies = CookieManager.getInstance()
+            cookies.removeAllCookies {
+                // Keep the next session waiting until this session's cookie removal completes.
+                runCatching { cookies.flush() }.onSuccess { CareerBrowserLease.release(this) }
             }
         }
     }
-
-    private fun blockedResponse(): WebResourceResponse =
-        WebResourceResponse(
-            "text/plain",
-            "UTF-8",
-            403,
-            "Blocked",
-            mapOf("Cache-Control" to "no-store"),
-            ByteArrayInputStream(byteArrayOf()),
-        )
 }

@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -23,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import com.m57.hermescontrol.data.local.AuthManager
@@ -403,9 +405,9 @@ private fun CompanyLoginEditorContent(
     }
     val availableAccounts = savedLoginAccounts(accounts, company.id, company.title, savedLogin)
     val availableAccountsJson = Json.encodeToString(availableAccounts)
-    var observedAccounts by rememberSaveable(company.id) { mutableStateOf(availableAccountsJson) }
-    var original by rememberSaveable(company.id) { mutableStateOf(availableAccountsJson) }
-    var draft by rememberSaveable(company.id) { mutableStateOf(original) }
+    var observedAccounts by remember(company.id) { mutableStateOf(availableAccountsJson) }
+    var original by remember(company.id) { mutableStateOf(availableAccountsJson) }
+    var draft by remember(company.id) { mutableStateOf(original) }
     var botBusy by remember { mutableStateOf(false) }
     var formEdited by remember { mutableStateOf(false) }
     var selectedId by rememberSaveable(company.id) { mutableStateOf<String?>(null) }
@@ -418,6 +420,13 @@ private fun CompanyLoginEditorContent(
             } else {
                 null
             }
+    // Keep an edited form alive when it leaves the viewport without serializing the credentials.
+    val container = LocalPinnableContainer.current
+    val keepEditor = formEdited || draft != original || botBusy
+    DisposableEffect(container, keepEditor) {
+        val pinned = if (keepEditor) container?.pin() else null
+        onDispose { pinned?.release() }
+    }
     LaunchedEffect(draft, original) { onDirty("logins", draft != original) }
     LaunchedEffect(availableAccountsJson, botBusy, formEdited) {
         // Finishing a save must not reapply the unchanged, pre-save account list.

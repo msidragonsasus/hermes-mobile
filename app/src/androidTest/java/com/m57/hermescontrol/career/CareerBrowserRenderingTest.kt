@@ -1,34 +1,26 @@
 package com.m57.hermescontrol.career
 
-import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.webkit.CookieManager
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Protocol
-import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
-/** Synthetic HTTPS responses exercise real Chromium/CSP; no portal or credential traffic. */
+/** Loopback HTTP exercises Chromium navigation and DOM behavior without real portals. */
 class CareerBrowserRenderingTest {
     @get:Rule val activityRule = ActivityScenarioRule(ComponentActivity::class.java)
     private lateinit var activity: ComponentActivity
@@ -55,99 +47,204 @@ class CareerBrowserRenderingTest {
     }
 
     @Test
-    fun axolStylesRenderAndReloadKeepsSessionAndCurrentAddress() {
-        val address = "https://axol.jp/zw/s/fixture_company/mypage/home"
-        val policy = checkNotNull(CareerBrowserPolicy.create(address))
-        val requests = AtomicInteger()
-        val cookie = AtomicReference<String?>(null)
-        val finished = AtomicInteger()
-        val network =
-            OkHttpClient
-                .Builder()
-                .addInterceptor { chain ->
-                    requests.incrementAndGet()
-                    cookie.set(chain.request().header("Cookie"))
-                    Response
-                        .Builder()
-                        .request(chain.request())
-                        .protocol(Protocol.HTTP_1_1)
-                        .code(200)
-                        .message("OK")
-                        .header("Set-Cookie", "fixture=session; Path=/; Secure; SameSite=Lax")
-                        .body(
-                            """
-                            <html><head>
-                            <link rel="stylesheet" href="https://static.axol.jp/zw/st/public/css/common.css">
-                            </head><body><div id="fixture">Styled page</div></body></html>
-                            """.trimIndent().toResponseBody("text/html; charset=utf-8".toMediaType()),
-                        ).build()
-                }.build()
+    fun chromiumFollowsRedirectsAppliesStylesPreservesCookiesAndShowsHttpErrors() {
+        MockWebServer().use { server ->
+            val address = server.url("/home").toString()
+            val finished = AtomicInteger()
+            val blocked = AtomicInteger()
+            val homeRequests = AtomicInteger()
+            val cookie = AtomicReference<String?>()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        when (request.path) {
+                            "/login" -> {
+                                MockResponse()
+                                    .setResponseCode(302)
+                                    .setHeader("Location", "/home")
+                                    .setHeader("Set-Cookie", "fixture=session; Path=/; HttpOnly")
+                            }
+
+                            "/home" -> {
+                                homeRequests.incrementAndGet()
+                                cookie.set(request.getHeader("Cookie"))
+                                html("""<link rel="stylesheet" href="/style"><div id="fixture">Styled page</div>""")
+                            }
+
+                            "/style" -> {
+                                MockResponse()
+                                    .setHeader("Content-Type", "text/css")
+                                    .setBody("#fixture { font-size: 31px; }")
+                            }
+
+                            "/server-error" -> {
+                                html("<p>Portal maintenance message</p>").setResponseCode(503)
+                            }
+
+                            "/missing" -> {
+                                html("<p>Portal missing page</p>").setResponseCode(404)
+                            }
+
+                            else -> {
+                                MockResponse().setResponseCode(404)
+                            }
+                        }
+                }
+            val browser = launchBrowser(server.url("/login").toString(), finished, blocked)
+            try {
+                waitUntil(15_000) { finished.get() == 1 }
+                assertEquals(
+                    "\"31px\"",
+                    evaluate(browser, "getComputedStyle(document.getElementById('fixture')).fontSize"),
+                )
+                assertTrue(checkNotNull(cookie.get()).contains("fixture=session"))
+                var sequence = 0L
+                onMain {
+                    sequence = browser.documentSequence
+                    assertTrue(CookieManager.getInstance().getCookie(address).contains("fixture=session"))
+                    browser.reloadCurrentPage()
+                    assertFalse(browser.pageReady)
+                }
+                waitUntil(15_000) { finished.get() == 2 }
+                assertEquals(2, homeRequests.get())
+                assertTrue(checkNotNull(cookie.get()).contains("fixture=session"))
+                onMain {
+                    assertEquals(address, browser.url)
+                    assertTrue(browser.documentSequence > sequence)
+                }
+                assertEquals(
+                    "\"31px\"",
+                    evaluate(browser, "getComputedStyle(document.getElementById('fixture')).fontSize"),
+                )
+                onMain { browser.loadUrl(server.url("/server-error").toString()) }
+                waitUntil(15_000) { finished.get() == 3 }
+                assertEquals("\"Portal maintenance message\"", evaluate(browser, "document.body.innerText.trim()"))
+                onMain { browser.loadUrl(server.url("/missing").toString()) }
+                waitUntil(15_000) { finished.get() == 4 }
+                assertEquals("\"Portal missing page\"", evaluate(browser, "document.body.innerText.trim()"))
+                assertEquals(0, blocked.get())
+            } finally {
+                onMain { browser.dispose() }
+            }
+        }
+    }
+
+    @Test
+    fun localScriptsFillSameOriginFramesWithoutSubmittingAndShareSelectionWithoutInputs() {
+        MockWebServer().use { server ->
+            val address = server.url("/login").toString()
+            val finished = AtomicInteger()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        when (request.path) {
+                            "/login" -> {
+                                html("""<p id="selected">Application information</p><iframe src="/frame"></iframe>""")
+                            }
+
+                            "/frame" -> {
+                                html(
+                                    """
+                                    <form onsubmit="window.submitted = true; return false">
+                                      <input id="foreign" disabled><input id="login" type="email">
+                                      <input id="password" type="password">
+                                    </form>
+                                    <script>
+                                      window.events = [];
+                                      document.addEventListener('input', event => events.push(event.target.id + '-input'));
+                                      document.addEventListener('change', event => events.push(event.target.id + '-change'));
+                                    </script>
+                                    """.trimIndent(),
+                                )
+                            }
+
+                            else -> {
+                                MockResponse().setResponseCode(404)
+                            }
+                        }
+                }
+            val browser = launchBrowser(address, finished, AtomicInteger())
+            try {
+                waitUntil(15_000) { finished.get() == 1 }
+                val origin = checkNotNull(careerBrowserDisplayOrigin(address))
+                CareerBrowserCredentials(
+                    "localhost",
+                    1,
+                    "fixture@example.test".toCharArray(),
+                    "fixture-password".toCharArray(),
+                ).use {
+                    assertEquals(
+                        "false",
+                        evaluate(browser, careerBrowserFillScript("https://other.example.test", it, false)),
+                    )
+                    assertEquals("true", evaluate(browser, careerBrowserFillScript(origin, it, false)))
+                }
+                assertEquals(
+                    "[true,true,true,false,[\"login-input\",\"login-change\",\"password-input\",\"password-change\"]]",
+                    evaluate(
+                        browser,
+                        """
+                        (() => {
+                            const frame = document.querySelector('iframe');
+                            const doc = frame.contentDocument;
+                            return [
+                                doc.getElementById('login').value === 'fixture@example.test',
+                                doc.getElementById('password').value === 'fixture-password',
+                                doc.getElementById('foreign').value === '',
+                                !!frame.contentWindow.submitted,
+                                frame.contentWindow.events
+                            ];
+                        })()
+                        """.trimIndent(),
+                    ),
+                )
+                evaluate(
+                    browser,
+                    """
+                    document.body.insertAdjacentHTML('beforeend',
+                        '<p>Omit this sentence</p><textarea>private-text</textarea><input type=password value=private-password>');
+                    window.getSelection().selectAllChildren(document.getElementById('selected'));
+                    """.trimIndent(),
+                )
+                assertEquals("\"Application information\"", evaluate(browser, careerBrowserPageTextScript(origin)))
+                evaluate(browser, "window.getSelection().removeAllRanges()")
+                assertEquals(
+                    "\"Application information Omit this sentence\"",
+                    evaluate(browser, careerBrowserPageTextScript(origin)),
+                )
+            } finally {
+                onMain { browser.dispose() }
+            }
+        }
+    }
+
+    private fun html(body: String): MockResponse =
+        MockResponse()
+            .setHeader(
+                "Content-Type",
+                "text/html; charset=utf-8",
+            ).setBody("<!doctype html><html>$body</html>")
+
+    private fun launchBrowser(
+        address: String,
+        finished: AtomicInteger,
+        blocked: AtomicInteger,
+    ): CareerBrowserWebView {
         lateinit var browser: CareerBrowserWebView
         onMain {
             browser =
                 CareerBrowserWebView(
                     activity,
-                    policy,
-                    {},
-                    { _, _ -> finished.incrementAndGet() },
-                    {},
-                    {},
-                    {},
-                    network,
+                    checkNotNull(CareerBrowserPolicy.create(address)),
+                    onStarted = {},
+                    onFinished = { _, _ -> finished.incrementAndGet() },
+                    onBlocked = { blocked.incrementAndGet() },
+                    onGone = {},
                 )
-            val production = browser.webViewClient
-            browser.webViewClient =
-                object : WebViewClient() {
-                    override fun onPageStarted(
-                        view: WebView,
-                        url: String?,
-                        favicon: Bitmap?,
-                    ) = production.onPageStarted(view, url, favicon)
-
-                    override fun onPageFinished(
-                        view: WebView,
-                        url: String?,
-                    ) = production.onPageFinished(view, url)
-
-                    override fun shouldInterceptRequest(
-                        view: WebView,
-                        request: WebResourceRequest,
-                    ): WebResourceResponse? {
-                        val guarded = production.shouldInterceptRequest(view, request)
-                        if (guarded != null) return guarded
-                        // Only replace a resource AFTER the production policy has allowed it.
-                        return WebResourceResponse(
-                            "text/css",
-                            "UTF-8",
-                            ByteArrayInputStream("#fixture { font-size: 31px; }".toByteArray()),
-                        )
-                    }
-                }
             activity.setContentView(browser)
             browser.start()
         }
-        try {
-            waitUntil(15_000) { finished.get() == 1 }
-            assertEquals("\"31px\"", evaluate(browser, "getComputedStyle(document.getElementById('fixture')).fontSize"))
-            var token: String? = null
-            onMain {
-                token = browser.documentToken
-                assertTrue(CookieManager.getInstance().getCookie(address).contains("fixture=session"))
-                browser.reloadCurrentPage()
-                assertEquals(null, browser.documentToken)
-                assertFalse(browser.isDisposed)
-            }
-            waitUntil(15_000) { finished.get() == 2 }
-            assertEquals(2, requests.get())
-            assertTrue(checkNotNull(cookie.get()).contains("fixture=session"))
-            onMain {
-                assertEquals(address, browser.url)
-                assertNotEquals(token, browser.documentToken)
-            }
-            assertEquals("\"31px\"", evaluate(browser, "getComputedStyle(document.getElementById('fixture')).fontSize"))
-        } finally {
-            onMain { browser.dispose() }
-        }
+        return browser
     }
 
     @Test
@@ -158,7 +255,7 @@ class CareerBrowserRenderingTest {
         onMain {
             val policy = checkNotNull(CareerBrowserPolicy.create("https://portal.example.test/company/login"))
             val browser =
-                CareerBrowserWebView(activity, policy, {}, { _, _ -> }, {}, {}, {}, onResubmissionRequired = {
+                CareerBrowserWebView(activity, policy, {}, { _, _ -> }, {}, {}, onResubmissionRequired = {
                     notices.incrementAndGet()
                 })
             try {

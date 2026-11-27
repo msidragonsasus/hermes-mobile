@@ -17,13 +17,13 @@ internal data class CareerBrowserDownloadRequest(
 )
 
 internal enum class CareerBrowserDownloadDecision {
-    /** A plain HTTPS file that DownloadManager can fetch again with the page's cookies. */
+    /** An HTTP or HTTPS file that DownloadManager can fetch again with the page's cookies. */
     SAVE,
 
     /** blob:/data: files exist only inside the page, so they cannot be re-fetched. */
     PAGE_GENERATED,
 
-    /** http, IP literals, local hosts and other URLs the browser policy never loads. */
+    /** Other URLs the browser cannot download. */
     NOT_ALLOWED,
 }
 
@@ -45,13 +45,17 @@ internal fun careerBrowserStartDownload(
     request: CareerBrowserDownloadRequest,
 ): String {
     when (careerBrowserDownloadDecision(policy, request.url)) {
-        CareerBrowserDownloadDecision.PAGE_GENERATED ->
+        CareerBrowserDownloadDecision.PAGE_GENERATED -> {
             return "このファイルはページ内で作られているため保存できません。サイトの別の保存ボタンを試してください。"
+        }
 
-        CareerBrowserDownloadDecision.NOT_ALLOWED ->
-            return "このファイルはHTTPSではないため保存できません。"
+        CareerBrowserDownloadDecision.NOT_ALLOWED -> {
+            return "このファイルのURLでは保存できません。"
+        }
 
-        CareerBrowserDownloadDecision.SAVE -> Unit
+        CareerBrowserDownloadDecision.SAVE -> {
+            Unit
+        }
     }
     val name = URLUtil.guessFileName(request.url, request.contentDisposition, request.mimeType)
     return runCatching {

@@ -7,10 +7,14 @@ class CareerBrowserDownloadTest {
     private val policy = checkNotNull(CareerBrowserPolicy.create("https://recruit.disco.co.jp/mypage/login"))
 
     @Test
-    fun httpsFilesOnAnyPublicHostAreSaved() {
+    fun httpAndHttpsFilesAreSaved() {
         listOf(
             "https://recruit.disco.co.jp/files/entry_sheet.pdf",
             "https://cdn.example.test/template.docx?download=1",
+            "http://recruit.disco.co.jp/files/entry_sheet.pdf",
+            "https://100.103.190.68/file.pdf",
+            "https://localhost/file.pdf",
+            "https://recruit.disco.co.jp:8443/file.pdf",
         ).forEach {
             assertEquals(it, CareerBrowserDownloadDecision.SAVE, careerBrowserDownloadDecision(policy, it))
         }
@@ -24,16 +28,18 @@ class CareerBrowserDownloadTest {
     }
 
     @Test
-    fun cleartextAndLocalFilesStayBlocked() {
+    fun nonWebFilesStayBlocked() {
         listOf(
             null,
-            "http://recruit.disco.co.jp/files/entry_sheet.pdf",
-            "https://100.103.190.68/file.pdf",
-            "https://localhost/file.pdf",
-            "https://recruit.disco.co.jp:8443/file.pdf",
+            "file:///tmp/file.pdf",
+            "content://docs/1",
             "ftp://example.test/file.pdf",
         ).forEach {
-            assertEquals(it.toString(), CareerBrowserDownloadDecision.NOT_ALLOWED, careerBrowserDownloadDecision(policy, it))
+            assertEquals(
+                it.toString(),
+                CareerBrowserDownloadDecision.NOT_ALLOWED,
+                careerBrowserDownloadDecision(policy, it),
+            )
         }
     }
 }
