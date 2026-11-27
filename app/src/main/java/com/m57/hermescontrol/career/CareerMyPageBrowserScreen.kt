@@ -305,26 +305,26 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
     suspend fun fill(
         target: BrowserFillTarget,
         manual: Boolean,
-    ) {
-        if (!isCurrent(target)) return
+    ): Boolean {
+        if (!isCurrent(target)) return false
         if (manual && credentialState != BrowserCredentialState.AVAILABLE) {
             status = "端末に保存するログイン情報を取得中…"
             loadCredentials(restoreForgotten = true)
         }
-        if (!isCurrent(target)) return
+        if (!isCurrent(target)) return false
         if (credentialState != BrowserCredentialState.AVAILABLE) {
             if (manual) status = credentialFailure ?: "保存済みのログイン情報を取得できません。"
-            return
+            return false
         }
-        val registeredHost = registeredPolicy?.loginUrl?.host ?: return
-        val url = CareerBrowserPolicy.parse(target.url) ?: return
-        if (!manual && !careerBrowserAllowsAutomaticFill(registeredHost, url)) return
+        val registeredHost = registeredPolicy?.loginUrl?.host ?: return false
+        val url = CareerBrowserPolicy.parse(target.url) ?: return false
+        if (!manual && !careerBrowserAllowsAutomaticFill(registeredHost, url)) return false
         val result =
             credentials.read(key.companyId).use { saved ->
                 if (saved == null || !saved.matches(registeredHost, version, authoritative) ||
                     !isCurrent(target)
                 ) {
-                    return
+                    return false
                 }
                 target.browser.evaluateCareerBrowserScript(
                     careerBrowserFillScript(target.origin, saved, overwrite = manual),
@@ -337,6 +337,7 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                 status = "入力できるログイン欄が見つかりません。"
             }
         }
+        return result == "true"
     }
 
     fun launchAction(
@@ -374,7 +375,12 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
     LaunchedEffect(view, pageRevision, foreground, credentialState) {
         if (credentialState == BrowserCredentialState.AVAILABLE && action == null) {
             try {
-                target()?.let { fill(it, manual = false) }
+                // Portals often render the login form after load; retry briefly on the same document.
+                for (attempt in 0 until 8) {
+                    val current = target() ?: break
+                    if (fill(current, manual = false)) break
+                    delay(750)
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 status = "端末のログイン情報を読み込めません。"
