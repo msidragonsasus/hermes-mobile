@@ -83,7 +83,7 @@ class CareerThreadsScreenTest {
                     CareerThread("thread:interview", "A社の面接対策", "a", company_name = "A社"),
                     CareerThread("thread:other", "B社の相談", "b"),
                     CareerThread("thread:theme", "自己分析"),
-                    CareerThread("thread:old", "過去の面接対策", "a", archived = true),
+                    CareerThread("thread:old", "過去の面接対策", archived = true),
                 ),
         )
 
@@ -91,7 +91,7 @@ class CareerThreadsScreenTest {
         NavigationController.attachAuth(NavBackStack<NavKey>(CareerScreenKey))
     }
 
-    @Test fun companyThreadsPreserveSelectedMailAndNeverSendOnNavigation() {
+    @Test fun generalThreadsPreserveSelectedMailAndHideScopedThreads() {
         val target =
             CareerTarget("companies", "a", source_refs = listOf(CareerSourceRef("mail", "mail-a", "account-a")))
         compose.setContent {
@@ -100,11 +100,12 @@ class CareerThreadsScreenTest {
             }
         }
         compose.onNodeWithText("B社の相談").assertDoesNotExist()
-        compose.onNodeWithText("A社の企業研究").assertIsDisplayed()
-        compose.onNodeWithText("A社の面接対策").performScrollTo().performClick()
+        compose.onNodeWithText("A社の企業研究").assertDoesNotExist()
+        compose.onNodeWithText("A社の面接対策").assertDoesNotExist()
+        compose.onNodeWithText("自己分析").performScrollTo().performClick()
         compose.runOnIdle {
             val route = NavigationController.backStack!!.last() as CareerConversationKey
-            assertEquals("thread:interview", route.threadId)
+            assertEquals("thread:theme", route.threadId)
             assertEquals(target, route.target)
             verify(exactly = 0) { model.create(any(), any(), any()) }
             verify(exactly = 0) { model.update(any(), any(), any()) }
@@ -152,11 +153,9 @@ class CareerThreadsScreenTest {
                     listOf(
                         CareerThread(
                             "thread:a",
-                            "A社の面接対策",
-                            "a",
+                            "面接対策",
                             updated_at = "2026-01-02T00:30:00+00:00",
                             last_message = "**重要** 面接の準備",
-                            company_name = "A社",
                         ),
                         CareerThread("thread:g", "自己分析", last_message = "## 強み\n- 粘り強さ"),
                     ),
@@ -171,7 +170,7 @@ class CareerThreadsScreenTest {
         compose.onNodeWithText("**重要**", substring = true).assertDoesNotExist()
         compose.onNodeWithText("2026-01-02T00:30:00+00:00", substring = true).assertDoesNotExist()
         val updated = careerThreadUpdatedAt("2026-01-02T00:30:00+00:00")
-        compose.onNode(cardA and hasText("企業の相談 · A社 · $updated")).assertIsDisplayed()
+        compose.onNode(cardA and hasText("全体相談 · $updated")).assertIsDisplayed()
         compose.onNode(cardG and hasText("全体相談")).assertIsDisplayed()
         compose.onNodeWithTag("career_thread_menu_thread:a").assertIsDisplayed()
     }

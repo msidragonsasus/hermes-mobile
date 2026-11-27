@@ -27,15 +27,10 @@ internal fun careerConversationTitle(message: String): String {
     return plain.substring(0, end.coerceAtLeast(0)) + "…"
 }
 
-/** One-line kind of conversation: general, or company/offer with whatever names are known. */
-internal fun careerThreadScopeLabel(thread: CareerThread): String =
-    if (thread.company_id == null && thread.offer_id == null) {
-        "全体相談"
-    } else {
-        listOf("企業の相談")
-            .plus(listOfNotNull(thread.company_name, thread.offer_title).filter { it.isNotBlank() })
-            .joinToString(" · ")
-    }
+internal fun isLegacyScopedCareerThread(id: String): Boolean = id.startsWith("company:") || id.startsWith("offer:")
+
+internal fun CareerThread.isGeneralCareerThread(): Boolean =
+    company_id == null && offer_id == null && !isLegacyScopedCareerThread(id)
 
 /** Short list badge; the full explanation stays in [careerRunStatus] inside the conversation. */
 internal fun careerThreadRunBadge(runState: String?): String? =

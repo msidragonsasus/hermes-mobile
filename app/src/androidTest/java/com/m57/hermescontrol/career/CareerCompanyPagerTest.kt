@@ -234,17 +234,21 @@ class CareerCompanyPagerTest {
         }
     }
 
-    @Test fun mailReferenceReachesExistingCompanyChat() {
+    @Test fun mailReaderOpensWithoutCompanyConsultation() {
         render(tab = 2)
         compose.onNodeWithText("面談日程について").performClick()
         compose.onNodeWithText("面談は9月20日です。").assertIsDisplayed()
-        compose.onNodeWithText("この内容について相談").performClick()
-        compose.runOnIdle {
-            val route = NavigationController.backStack!!.last() as CareerThreadsKey
-            assertEquals("company-a", route.companyId)
-            assertEquals("company-a", route.target!!.id)
-            assertEquals(CareerSourceRef("mail", "mail1", accountId), route.target!!.source_refs.single())
-        }
+        compose.onNodeWithText("この内容について相談").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(CareerScreenKey, NavigationController.backStack!!.last()) }
+    }
+
+    @Test fun companyDataTabOpensTheSharedEditor() {
+        render(tab = CareerCompanyTab.NOTES.ordinal)
+        compose.onNodeWithTag("company_tab_label_4").assertIsDisplayed()
+        compose.onNodeWithText("データ置き場").assertIsDisplayed()
+        compose.onNodeWithContentDescription("AI相談").assertDoesNotExist()
+        compose.onNodeWithText("資料を追加").performClick()
+        compose.onNodeWithText("タイトル").assertIsDisplayed()
     }
 
     @Test fun queryAndFilterSurviveTabChangesAndRestoration() {

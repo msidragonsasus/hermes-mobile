@@ -163,7 +163,6 @@ internal fun CareerMailRow(
 internal fun CareerMailBodySheet(
     mail: CareerMailItem,
     onDismiss: () -> Unit,
-    onConsult: () -> Unit,
 ) {
     val uri = LocalUriHandler.current
     val body = mail.body.ifBlank { mail.snippet }
@@ -198,7 +197,6 @@ internal fun CareerMailBodySheet(
                 Text(linkedMailBody(body), style = MaterialTheme.typography.bodyLarge)
             }
             CareerSourceResolution(mail.readIdentity)
-            TextButton(onClick = onConsult, shapes = ButtonDefaults.shapes()) { Text("この内容について相談") }
         }
     }
 }

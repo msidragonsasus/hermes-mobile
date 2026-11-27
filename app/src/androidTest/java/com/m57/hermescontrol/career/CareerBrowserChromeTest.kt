@@ -114,6 +114,7 @@ class CareerBrowserChromeTest {
     fun reloadActionIsDiscoverableInBrowserMenu() {
         compose.setContent { HermesControlTheme { CareerMyPageBrowserScreen(key) } }
         compose.onNodeWithContentDescription("マイページのその他の操作").performClick()
+        compose.onNodeWithText("データ置き場に保存").assertIsDisplayed()
         compose.onNodeWithText("再読み込み").assertIsDisplayed()
         compose.onNodeWithText("開き直す").assertDoesNotExist()
         compose.onNodeWithText("エージェントに送る").assertIsDisplayed()

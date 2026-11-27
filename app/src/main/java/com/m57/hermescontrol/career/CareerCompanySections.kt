@@ -186,17 +186,6 @@ internal fun CareerCompanyNotes(
                 )
             }
         }, enabled = note.loaded && !state.stale && !state.busy && state.pending == null) { Text("メモを保存") }
-        TextButton(onClick = {
-            noteModel.persist {
-                NavigationController.navigateTo(
-                    CareerThreadsKey(
-                        company.id,
-                        prompt = "この企業のメモについて相談したいです。\n$body",
-                        target = CareerTarget("companies", company.id),
-                    ),
-                )
-            }
-        }) { Text("この内容について相談") }
     }
     if (reviewing && latest != null) {
         AlertDialog(

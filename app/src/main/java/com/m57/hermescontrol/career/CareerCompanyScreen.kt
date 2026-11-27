@@ -545,7 +545,7 @@ internal fun CareerCompanyContent(
 
 private val genericCompanyActions =
     setOf(
-        "企業情報を確認・相談",
+        "企業情報を確認",
         "マイページ取得状況を確認",
         "マイページの取得状況を確認",
         "メール取得状況を確認",

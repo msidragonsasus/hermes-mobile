@@ -77,7 +77,7 @@ fun CareerNoticeDetailScreen(key: CareerNoticeDetailKey) {
                     CareerCompanyKey(key.companyId, CareerCompanyTab.OFFERS),
                 )
             },
-            onConsult = { NavigationController.navigateTo(CareerConversationKey("company:${key.companyId}")) },
+            onConsult = null,
             onRetry = { retry++ },
             url = content?.text("locator").orEmpty(),
         )

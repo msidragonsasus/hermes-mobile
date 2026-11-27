@@ -102,6 +102,12 @@ private fun CareerWorkspaceScreen(
     val appContext = LocalContext.current.applicationContext
     val scope = remember(context) { careerScope() }
     val newConversation = remember(threadId) { CareerNewConversation.fromThreadId(threadId) }
+    if (isLegacyScopedCareerThread(threadId) || newConversation?.companyId != null ||
+        newConversation?.offerId != null
+    ) {
+        CareerThreadsScreen(CareerThreadsKey())
+        return
+    }
     if (threadId.startsWith("draft:") && newConversation == null) {
         HermesScaffold(title = {
             Text("相談")
@@ -356,8 +362,6 @@ internal fun CareerContent(
         val consult = {
             com.m57.hermescontrol.NavigationController.navigateTo(
                 CareerThreadsKey(
-                    entity.data.text("company_id"),
-                    entity.data.text("offer_id"),
                     target = CareerTarget(entity.kind, entity.id, entity.data.text("version")?.toIntOrNull()),
                 ),
             )
@@ -371,7 +375,6 @@ internal fun CareerContent(
         } else if (entity.kind == "documents") {
             CareerDocumentReadDialog(
                 entity,
-                "global",
                 onDismiss = { selected = null },
                 onConsultOverride = { consult() },
             )

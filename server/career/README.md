@@ -32,6 +32,16 @@ Hermes Mobileの組込「就活」App用。Dashboardと同じポート・cookie�
 - 4.0から4.1への変換が成立しない既存stateも4.0のまま保守的に読める。sidecarの制限が未取得・不整合なら、相談は続けてもES・面接回答・企業別推薦の生成を止める。旧日付形式の文書pathは読取だけを許可し、Hermesからの新規文書は `DOC-数字-v数字.md` に限定する。
 - シングルユーザー用のサーバー共通就活ストア。Mobileの接続先・profileごとにキャッシュと再試行を分離するが、同一サーバー内のprofileは同じ就活DBを参照する。
 
+## 企業のデータ置き場
+
+Androidの企業詳細から資料を検索・作成・編集・削除できる。マイページのブラウザは表示中のテキストを抜粋し、確認画面で「保存」を押した内容を送信する。保存時にはページURLのクエリとフラグメントを落とす。メインチャットへの導線は企業IDと資料IDを入力欄にセットする。
+
+- 保存先は `$CAREER_DATA_DIR/company-data/<企業IDのSHA-256>/<資料ID>.json`。企業IDは既存の企業DBと照合する。資料はUTF-8のタイトル、分類、タグ、出典URL、テキスト本文、出典種別、版、日時を持つ。書き込みは企業単位のファイルロックと原子的な置き換えを使う。DB単体のバックアップとは別に、`company-data` ディレクトリも保全する。
+- Dashboardの認証済み `/api/plugins/career/companies/{company_id}/data` は `GET`（`query`、`offset`、`limit`）と `POST`。`/{item_id}` は `GET`、`PUT`（本文と `expected_version`）、`DELETE`（クエリに `expected_version`）。ページ抜粋は `/page-excerpts` へ `POST`。作成を再試行するクライアントは同じ資料IDと内容を送る。
+- 通常のCareerプラグインは `career` ツールセットに `career_company_data_read`（`companies`、`list`、`get`）と `career_company_data_write`（`create`、`append`）を登録する。メインエージェントは `career:company-data` スキルから利用手順を確認できる。`get` の長文は `next_offset` で続きが読める。`append` は取得済みの `expected_version` を使う。
+- 専門bot用の `specialist_api.py` は同じツールを選択的に登録する入口を提供する。専門botホストでCareer Appの読取に `career_company_data_read`、書込に `career_company_data_write` を含め、Dashboardと同じ `CAREER_DATA_DIR` を指定する。ホストの登録・実行許可を適用したうえで、両者が同じJSONを読む。既存のメール連携の `workspace_reader.py` はGmail専用。
+- 旧企業・募集別の会話はAndroidの相談一覧とHomeの会話カードから除外する。会話の保存テーブルと履歴APIを保持する。ESの版・設問の参照は全体相談に引き継ぐ。
+
 ## コーチ会話と作業（0.2）
 
 ホームは「今日の提案＋会話」。企業・応募・本人情報の一覧は補助画面として残す。企業・ESの相談対象は同じコーチ会話に追加され、通常Chatの選択中セッションや入力欄を変更しない。成果物を会話内から開き、同じ会話で修正を依頼できる。

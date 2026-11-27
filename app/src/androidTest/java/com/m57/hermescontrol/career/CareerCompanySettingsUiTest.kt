@@ -285,7 +285,7 @@ class CareerCompanySettingsUiTest {
                 true,
                 account_id = "fixture",
             )
-        compose.setContent { HermesControlTheme { CareerMailBodySheet(mail, {}, {}) } }
+        compose.setContent { HermesControlTheme { CareerMailBodySheet(mail, {}) } }
         compose.onNodeWithTag("career_mail_body").assertIsDisplayed()
         val app = compose.activity.application as HermesControlApp
         compose.waitUntil {

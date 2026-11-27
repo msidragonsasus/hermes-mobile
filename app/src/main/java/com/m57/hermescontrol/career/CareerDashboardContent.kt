@@ -95,8 +95,13 @@ internal fun CareerDashboardContent(
     val entities = state.snapshot?.entities.orEmpty()
     val tasks = careerHomeAgenda(entities, today)
     val actions = careerHomeActions(page, now)
-    val attention = actions.filter { it.target.kind == "conversation" }
     val threadsById = threads.filterNot { it.local_only }.associateBy { it.id }
+    val attention =
+        actions.filter { item ->
+            val threadId = item.target.thread_id ?: item.target.session_id
+            val general = threadId == null || !isLegacyScopedCareerThread(threadId)
+            item.target.kind == "conversation" && general && threadsById[threadId]?.isGeneralCareerThread() != false
+        }
     val clock = Clock.fixed(now, ZoneId.of("Asia/Tokyo"))
     val otherActions = careerActionGroups(actions.filter { it.target.kind != "conversation" })
     val proposals = entities.filter { it.kind == "proposals" && it.data.text("status") == "pending" }

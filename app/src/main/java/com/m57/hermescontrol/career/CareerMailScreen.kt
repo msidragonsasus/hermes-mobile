@@ -79,20 +79,7 @@ internal fun CareerMailContent(
     var sender by rememberSaveable { mutableStateOf("") }
     var selectedMail by remember { mutableStateOf<CareerMailItem?>(null) }
     selectedMail?.let { mail ->
-        CareerMailBodySheet(mail, onDismiss = { selectedMail = null }) {
-            selectedMail = null
-            NavigationController.navigateTo(
-                CareerThreadsKey(
-                    detail?.company?.id,
-                    target =
-                        CareerTarget(
-                            "companies",
-                            detail?.company?.id.orEmpty(),
-                            source_refs = listOf(CareerSourceRef("mail", mail.message_id, mail.account_id)),
-                        ),
-                ),
-            )
-        }
+        CareerMailBodySheet(mail, onDismiss = { selectedMail = null })
     }
     HermesScaffold(
         title = { Text("企業メール") },

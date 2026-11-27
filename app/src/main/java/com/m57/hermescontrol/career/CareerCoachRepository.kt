@@ -59,7 +59,7 @@ class DashboardCareerCoachRepository(
         checkScope()
         return api.careerCoachEvents(profile, after, threadId).also {
             checkScope()
-            check(it.thread_id == threadId) { "企業ごとの会話を確認できません。" }
+            check(it.thread_id == threadId) { "会話を確認できません。" }
         }
     }
 

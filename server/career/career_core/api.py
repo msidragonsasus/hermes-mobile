@@ -59,7 +59,9 @@ def sync_job(store):
 def create_router(store_factory=Store, *, run_worker=False, browser_consent=False, mobile_runtime=None, mobile_workbench=None):
     router = APIRouter(dependencies=[Depends(require_session)])
     from .google_connection import create_google_router
+    from .company_data_api import create_data_router
     router.include_router(create_google_router())
+    router.include_router(create_data_router(store_factory))
 
     # Plugin bootstrap wires the real Session adapter. The operator flag remains
     # OFF by default; after authorized activation every input needs native consent.

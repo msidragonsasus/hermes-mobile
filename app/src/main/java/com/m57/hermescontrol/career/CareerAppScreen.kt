@@ -392,7 +392,7 @@ internal fun CareerEntityPresentation(
     val questions = ((entity.data["career_context"] as? JsonObject)?.get("question_refs") as? JsonArray).orEmpty()
     val questionId = (questions.singleOrNull() as? JsonObject)?.text("id")
     val consult = {
-        NavigationController.navigateTo(CareerThreadsKey(company, offer, target = target))
+        NavigationController.navigateTo(CareerThreadsKey(target = target))
         dismiss()
     }
     if (editingDocument != null) {
@@ -412,11 +412,10 @@ internal fun CareerEntityPresentation(
     } else if (entity.kind == "documents" && entity.version > 0) {
         CareerDocumentReadDialog(
             entity,
-            "global",
             onDismiss = dismiss,
             onConsultOverride = { version ->
                 NavigationController.navigateTo(
-                    CareerThreadsKey(company, offer, target = target.copy(version = version)),
+                    CareerThreadsKey(target = target.copy(version = version)),
                 )
                 dismiss()
             },

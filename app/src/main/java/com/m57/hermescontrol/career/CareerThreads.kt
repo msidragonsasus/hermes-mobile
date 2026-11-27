@@ -277,7 +277,7 @@ class CareerThreadsViewModel(
                         key.prompt,
                         key.target,
                         key.handoffId,
-                        if (key.companyId == null && key.offerId == null) "全体相談" else "企業の相談",
+                        "全体相談",
                     ),
                 )
                 mutableState.update { it.copy(busy = false) }
@@ -434,6 +434,7 @@ internal fun CareerThreadsContent(
     var discard by rememberSaveable { mutableStateOf(false) }
 
     fun open(thread: CareerThread) {
+        if (!thread.isGeneralCareerThread()) return
         val draft = CareerNewConversation.fromThreadId(thread.id)
         NavigationController.navigateTo(
             CareerConversationKey(
@@ -468,7 +469,7 @@ internal fun CareerThreadsContent(
                 ) {
                     SearchBar(search, { search = it }, Modifier.weight(1f), placeholder = "会話を探す")
                     PrimaryPillButton(
-                        onClick = { model.startConversation(key) },
+                        onClick = { model.startConversation(key.copy(companyId = null, offerId = null)) },
                         enabled =
                             state.supported && !state.busy && state.pending == null,
                         modifier = Modifier.testTag("career_new_conversation"),
@@ -501,7 +502,6 @@ internal fun CareerThreadsContent(
                         shapes = ButtonDefaults.shapes(),
                     ) { Text("アーカイブ · 相談一覧に戻る") }
                 }
-                if (key.companyId != null) Text("この企業の相談", style = MaterialTheme.typography.labelMedium)
                 if (key.target != null || key.handoffId != null) Text("参照内容を引き継ぐ会話を選ぶか、新しい相談を作成してください。")
                 if (state.loading) LoadingState()
                 CareerStatusBanner(
@@ -531,26 +531,11 @@ internal fun CareerThreadsContent(
                 }
             }
         }
-        val candidates =
-            if (!state.supported && key.companyId != null) {
-                state.threads +
-                    CareerThread(
-                        key.offerId?.let { "offer:$it" } ?: "company:${key.companyId}",
-                        "これまでの相談",
-                        key.companyId,
-                        key.offerId,
-                    )
-            } else {
-                state.threads
-            }
         val rows =
-            candidates.filter {
-                it.archived == archived && (key.companyId == null || it.company_id == key.companyId) &&
-                    (key.offerId == null || it.offer_id == null || it.offer_id == key.offerId) &&
+            state.threads.filter {
+                it.archived == archived && it.isGeneralCareerThread() &&
                     (
-                        it.title.contains(search, true) || it.last_message.contains(search, true) ||
-                            it.company_name.orEmpty().contains(search, true) ||
-                            it.offer_title.orEmpty().contains(search, true)
+                        it.title.contains(search, true) || it.last_message.contains(search, true)
                     )
             }
         if (rows.isEmpty() && !state.loading) {
@@ -626,7 +611,7 @@ internal fun CareerThreadsContent(
                     )
                 }
                 listOfNotNull(
-                    careerThreadScopeLabel(thread),
+                    "全体相談",
                     careerThreadUpdatedAt(thread.updated_at).takeIf { it.isNotBlank() },
                     careerThreadRunBadge(thread.run_state),
                 ).joinToString(" · ").let {

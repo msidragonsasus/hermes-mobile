@@ -36,10 +36,15 @@ class ClosingConnection(sqlite3.Connection):
 
 
 class Store:
-    def __init__(self, directory=None):
+    def __init__(self, directory=None, *, mode=None):
         self.directory = Path(directory or os.environ.get("CAREER_DATA_DIR", "/var/lib/hermes/career"))
-        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = self.directory / "career.sqlite3"
+        self._mode = mode
+        if mode is not None:
+            if mode not in {"ro", "rw"} or not self.directory.is_absolute():
+                raise CareerError("career_store_unavailable", "就活Appの保存先を確認してください。", 503)
+            return
+        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         with self.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS entities(
@@ -58,7 +63,8 @@ class Store:
             """)
 
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=30, factory=ClosingConnection)
+        path = self.path.as_uri() + "?mode=" + self._mode if self._mode else self.path
+        db = sqlite3.connect(path, uri=self._mode is not None, timeout=30, factory=ClosingConnection)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA busy_timeout=30000")
         db.execute("PRAGMA foreign_keys=ON")

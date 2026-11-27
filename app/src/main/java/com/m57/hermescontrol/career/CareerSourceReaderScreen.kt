@@ -45,7 +45,7 @@ internal fun CareerSourceReaderScreen(
     error: String?,
     onBack: () -> Unit,
     onOpenOrigin: () -> Unit,
-    onConsult: () -> Unit,
+    onConsult: (() -> Unit)?,
     onRetry: () -> Unit,
     url: String = "",
     sourceFooter: @Composable () -> Unit = {},
@@ -145,8 +145,10 @@ internal fun CareerSourceReaderScreen(
                 OutlinedButton(onClick = onOpenOrigin, modifier = Modifier.testTag("career_reader_origin")) {
                     Text(stringResource(R.string.career_reader_origin))
                 }
-                Button(onClick = onConsult, modifier = Modifier.testTag("career_reader_consult")) {
-                    Text(stringResource(R.string.career_reader_consult))
+                if (onConsult != null) {
+                    Button(onClick = onConsult, modifier = Modifier.testTag("career_reader_consult")) {
+                        Text(stringResource(R.string.career_reader_consult))
+                    }
                 }
             }
         }

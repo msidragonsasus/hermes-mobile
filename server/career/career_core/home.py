@@ -210,13 +210,19 @@ class HomeView:
                     if company_active(row["company_id"]):
                         self.health(add, coverage, "mypage-bot:" + row["company_id"], companies[row["company_id"]]["data"].get("name", "企業") + "のマイページ", json.loads(row["status"]), row["company_id"])
             if {"coach_runs", "coach_messages"} <= tables:
+                general_thread = "r.thread_id NOT LIKE 'company:%' AND r.thread_id NOT LIKE 'offer:%'"
+                if "coach_threads" in tables:
+                    general_thread += (" AND NOT EXISTS (SELECT 1 FROM coach_threads t WHERE t.profile=r.profile "
+                                       "AND t.id=r.thread_id AND (t.company_id IS NOT NULL OR t.offer_id IS NOT NULL))")
                 for row in db.execute("SELECT r.id,r.thread_id,r.updated_at,r.state,m.text FROM coach_runs r JOIN coach_messages m "
-                                      "ON m.run_id=r.id AND m.id='reply:'||r.id WHERE r.profile=? AND r.kind IN ('message','research') AND r.state IN ('completed','waiting_user')", (profile,)):
+                                      "ON m.run_id=r.id AND m.id='reply:'||r.id WHERE r.profile=? AND r.kind IN ('message','research') "
+                                      "AND r.state IN ('completed','waiting_user') AND " + general_thread, (profile,)):
                     add("reply:" + row["id"], "action" if row["state"] == "waiting_user" else "result",
                         "相談への回答が必要です" if row["state"] == "waiting_user" else "依頼への回答が届きました", dict(kind="conversation", thread_id=row["thread_id"], run_id=row["id"]),
                         changed=row["updated_at"], version_data=digest(row["text"]), content=row["text"])
                 if "coach_tool_operations" in tables:
-                    for row in db.execute("SELECT o.result,r.thread_id,r.id,r.updated_at FROM coach_tool_operations o JOIN coach_runs r ON r.id=o.run_id "
+                    for row in db.execute(f"SELECT o.result,CASE WHEN {general_thread} THEN r.thread_id END AS thread_id,"
+                                          "r.id,r.updated_at FROM coach_tool_operations o JOIN coach_runs r ON r.id=o.run_id "
                                           "WHERE r.profile=? AND r.kind IN ('message','research') AND r.state='completed' ORDER BY r.updated_at", (profile,)):
                         receipt = json.loads(row["result"])
                         data = receipt.get("data", {})

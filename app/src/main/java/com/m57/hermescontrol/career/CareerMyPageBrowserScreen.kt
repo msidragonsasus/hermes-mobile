@@ -116,6 +116,8 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
     var rendererRevision by remember(key) { mutableIntStateOf(0) }
     var restoreUrl by remember(key) { mutableStateOf<String?>(null) }
     var openedUrl by remember(key) { mutableStateOf<String?>(null) }
+    var pageCapture by remember(key) { mutableStateOf<CareerCompanyDataDraft?>(null) }
+    var capturingPage by remember(key) { mutableStateOf(false) }
     var pickerPending by rememberSaveable(key) { mutableStateOf(false) }
     var chooserReference by remember(key) { mutableStateOf<CareerBrowserFileChooser?>(null) }
     var deferredPickerResult by remember(key) { mutableStateOf<ActivityResult?>(null) }
@@ -176,6 +178,7 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
         tabLabels = emptyList()
         activeOrigin = null
         pageProgress = 100
+        pageCapture = null
         host?.disposeBrowser()
     }
 
@@ -188,6 +191,7 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
         }
         return false
     }
+
 
     fun openUrl(value: CareerCompanyDetail): String? =
         if (key.linkId == null) {
@@ -301,6 +305,26 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
         foreground && !closing && scopeCurrent() && view === target.browser &&
             !target.browser.isDisposed && target.browser.pageReady &&
             target.browser.documentSequence == target.sequence && target.browser.url == target.url
+    fun capturePage() {
+        val document = target() ?: return
+        if (capturingPage || !validateScope()) return
+        capturingPage = true
+        coroutineScope.launch {
+            try {
+                val draft = document.browser.captureCompanyPage { isCurrent(document) }
+                if (isCurrent(document)) {
+                    pageCapture = draft
+                    if (draft == null) status = "このページの本文を取得できませんでした。"
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (isCurrent(document)) status = "このページの本文を取得できませんでした。"
+            } finally {
+                capturingPage = false
+            }
+        }
+    }
 
     suspend fun fill(
         target: BrowserFillTarget,
@@ -435,6 +459,14 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
+                        text = { Text("データ置き場に保存") },
+                        enabled = canUsePage && !capturingPage,
+                        onClick = {
+                            menu = false
+                            capturePage()
+                        },
+                    )
+                    DropdownMenuItem(
                         text = { Text("再読み込み") },
                         leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
                         enabled = view != null && foreground && !scopeInvalid,
@@ -473,8 +505,8 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                                 if (draft == null) {
                                     status = "ページから共有できる本文が見つかりません。"
                                 } else {
-                                    openCareerPageConversation(context, connectionScope, key.companyId, draft) {
-                                        isCurrent(document)
+                                    if (isCurrent(document)) {
+                                        NavigationController.openChatWithPrefill(draft)
                                     }
                                 }
                             }
@@ -656,6 +688,13 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                     }
                 }
             }
+        }
+    }
+    pageCapture?.let { draft ->
+        val data = remember(connectionScope) { CareerCompanyDataRepository(connectionScope) }
+        CareerCompanyDataEditor(draft, { pageCapture = null }, { data.save(key.companyId, it) }) {
+            pageCapture = null
+            status = "企業のデータ置き場に保存しました。"
         }
     }
     if (statusDetails) {

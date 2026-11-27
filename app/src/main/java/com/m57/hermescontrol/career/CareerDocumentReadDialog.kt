@@ -30,12 +30,10 @@ import com.m57.hermescontrol.NavigationController
 import com.m57.hermescontrol.theme.LocalSpacing
 import com.m57.hermescontrol.ui.chat.MarkdownText
 import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.json.JsonObject
 
 @Composable
 internal fun CareerDocumentReadDialog(
     document: CareerEntity,
-    companyThread: String,
     onDismiss: () -> Unit,
     onAdopt: ((Int) -> Unit)? = null,
     sourceRefs: List<CareerSourceRef> = emptyList(),
@@ -110,21 +108,20 @@ internal fun CareerDocumentReadDialog(
                         ) { Text("この版を採用") }
                     } else {
                         Button(onClick = {
-                            val offer = (document.data["career_context"] as? JsonObject)?.text("offer_id")
                             if (onConsultOverride != null) {
                                 onConsultOverride(version)
                             } else {
                                 onDismiss()
                                 NavigationController.navigateTo(
                                     CareerThreadsKey(
-                                        companyThread
-                                            .removePrefix(
-                                                "company:",
-                                            ).takeIf { companyThread.startsWith("company:") }
-                                            ?: document.data.text("company_id"),
-                                        offer,
-                                        "このESを読んで、修正の相談をしたいです。",
-                                        CareerTarget("documents", document.id, version, source_refs = sourceRefs),
+                                        prompt = "このESを読んで、修正の相談をしたいです。",
+                                        target =
+                                            CareerTarget(
+                                                "documents",
+                                                document.id,
+                                                version,
+                                                source_refs = sourceRefs,
+                                            ),
                                     ),
                                 )
                             }

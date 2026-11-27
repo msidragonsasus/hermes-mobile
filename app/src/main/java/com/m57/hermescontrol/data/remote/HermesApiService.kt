@@ -342,6 +342,45 @@ interface HermesApiService {
         @Query("profile") profile: String,
     ): com.m57.hermescontrol.career.CareerCompanyDetail
 
+    @GET("api/plugins/career/companies/{companyId}/data")
+    suspend fun careerCompanyData(
+        @Path("companyId") companyId: String,
+        @Query("query") query: String,
+        @Query("offset") offset: Int,
+    ): com.m57.hermescontrol.career.CareerCompanyDataPage
+
+    @GET("api/plugins/career/companies/{companyId}/data/{id}")
+    suspend fun careerCompanyDataItem(
+        @Path("companyId") companyId: String,
+        @Path("id") id: String,
+    ): com.m57.hermescontrol.career.CareerCompanyDataItem
+
+    @POST("api/plugins/career/companies/{companyId}/data")
+    suspend fun careerCreateCompanyData(
+        @Path("companyId") companyId: String,
+        @Body payload: kotlinx.serialization.json.JsonObject,
+    ): com.m57.hermescontrol.career.CareerCompanyDataItem
+
+    @POST("api/plugins/career/companies/{companyId}/data/page-excerpts")
+    suspend fun careerSaveCompanyPage(
+        @Path("companyId") companyId: String,
+        @Body payload: kotlinx.serialization.json.JsonObject,
+    ): com.m57.hermescontrol.career.CareerCompanyDataItem
+
+    @PUT("api/plugins/career/companies/{companyId}/data/{id}")
+    suspend fun careerUpdateCompanyData(
+        @Path("companyId") companyId: String,
+        @Path("id") id: String,
+        @Body payload: kotlinx.serialization.json.JsonObject,
+    ): com.m57.hermescontrol.career.CareerCompanyDataItem
+
+    @DELETE("api/plugins/career/companies/{companyId}/data/{id}")
+    suspend fun careerDeleteCompanyData(
+        @Path("companyId") companyId: String,
+        @Path("id") id: String,
+        @Query("expected_version") version: Int,
+    ): kotlinx.serialization.json.JsonObject
+
     // Server-described MyPage status. Raw bodies on purpose: the host parses them strictly and bounded.
     @Streaming
     @GET("api/plugins/career/mobile/manifest")

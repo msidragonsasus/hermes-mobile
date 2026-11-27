@@ -319,8 +319,6 @@ internal fun CareerAnswerScreen(
                 )
         }
     }
-    var legacy by remember { mutableStateOf<CareerCoachCache?>(null) }
-    LaunchedEffect(id) { legacy = CareerLocalStore(app, "$scope/es-conversation:${model.offerId}:$id").coach() }
     val conversationScroll = rememberLazyListState()
     val context =
         draft?.let { value ->
@@ -348,11 +346,9 @@ internal fun CareerAnswerScreen(
                     CareerLocalStore(app, scope).saveUiValue("handoff/$token", context.toString())
                     NavigationController.navigateTo(
                         CareerThreadsKey(
-                            state.detail?.company?.id,
-                            model.offerId,
-                            prompt,
-                            CareerTarget("offers", model.offerId),
-                            token,
+                            prompt = prompt,
+                            target = CareerTarget("offers", model.offerId),
+                            handoffId = token,
                         ),
                     )
                 } catch (failure: Exception) {
@@ -384,13 +380,6 @@ internal fun CareerAnswerScreen(
             Text(questionConstraints(question), style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { consult() }, shapes = ButtonDefaults.shapes()) { Text("この回答について相談") }
             handoffError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (legacy?.draft?.isNotBlank() == true || legacy?.pending != null) {
-                TextButton(onClick = {
-                    NavigationController.navigateTo(
-                        CareerConversationKey("offer:${model.offerId}", title = "以前の設問相談", legacyEsQuestionId = id),
-                    )
-                }) { Text("以前の相談下書き・送信結果を確認") }
-            }
         }
         run {
             Column(
@@ -575,7 +564,7 @@ internal fun CareerAnswerScreen(
         )
     }
     versionDocument?.let { entity ->
-        CareerDocumentReadDialog(entity, "offer:${model.offerId}", onDismiss = {
+        CareerDocumentReadDialog(entity, onDismiss = {
             versionDocument =
                 null
         }, onAdopt = { version ->

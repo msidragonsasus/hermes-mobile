@@ -4,6 +4,8 @@ description: 就活App内の継続するコーチ会話、Skill実行、依頼�
 provides_tools:
   - career_read
   - career_propose
+  - career_company_data_read
+  - career_company_data_write
   - career_context
   - career_skill
   - career_fetch

@@ -20,7 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.QuestionAnswer
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -62,7 +61,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
-private val companyTabs = listOf("概要", "募集・締切", "メール", "選考", "メモ")
+private val companyTabs = listOf("概要", "募集・締切", "メール", "選考", "データ置き場")
 
 /** All reader state lives above the pager. Composing a page never starts work. */
 @Composable
@@ -166,22 +165,6 @@ internal fun CareerCompanyPager(
         detail?.mypage?.notices?.firstOrNull { it.text("id") == selectedNotice }
             ?: detail?.mypage?.history?.firstOrNull { it.text("id") == selectedNotice }
 
-    fun prepare(
-        ref: CareerSourceRef,
-        title: String,
-    ) {
-        if (detail == null) return
-        selectedMail = null
-        selectedNotice = null
-        NavigationController.navigateTo(
-            CareerThreadsKey(
-                detail.company.id,
-                offer?.id,
-                target =
-                    CareerTarget(offer?.kind ?: "companies", offer?.id ?: detail.company.id, source_refs = listOf(ref)),
-            ),
-        )
-    }
     val screenTitle = if (settingsOnly) "企業設定" else detail?.company?.title ?: "企業詳細"
     var titleEllipsized by remember(screenTitle) { mutableStateOf(false) }
     HermesScaffold(
@@ -195,9 +178,6 @@ internal fun CareerCompanyPager(
         },
         actions = {
             if (!settingsOnly && detail != null) {
-                IconButton(onClick = {
-                    NavigationController.navigateTo(CareerThreadsKey(detail.company.id, selectedOffer))
-                }) { Icon(Icons.Outlined.QuestionAnswer, contentDescription = "AI相談") }
                 IconButton(onClick = { NavigationController.navigateTo(CareerCompanySettingsKey(detail.company.id)) }) {
                     Icon(Icons.Outlined.Settings, contentDescription = "企業設定")
                 }
@@ -235,6 +215,12 @@ internal fun CareerCompanyPager(
                 }
             }
             HorizontalPager(pager, Modifier.weight(1f).testTag("company_pager"), key = { it }) { page ->
+                if (!settingsOnly && page == CareerCompanyTab.NOTES.ordinal && detail != null) {
+                    CareerCompanyDataHub(detail.company.id, listStates[page]) {
+                        CareerCompanyNotes(detail.company, dataState, dataModel)
+                    }
+                    return@HorizontalPager
+                }
                 LazyColumn(
                     state = listStates[page],
                     modifier = Modifier.fillMaxSize().testTag("company_page_$page"),
@@ -543,10 +529,6 @@ internal fun CareerCompanyPager(
                             item { detail?.let { CareerSelectionActions(it.company.id, null) { selectedEntity = it } } }
                         }
 
-                        4 -> {
-                            item { detail?.let { CareerCompanyNotes(it.company, dataState, dataModel) } }
-                        }
-
                         5 -> {
                             if (dataState.stale) {
                                 item {
@@ -643,17 +625,13 @@ internal fun CareerCompanyPager(
         )
     }
     mail?.let { item ->
-        CareerMailBodySheet(item, onDismiss = { selectedMail = null }) {
-            prepare(CareerSourceRef("mail", item.message_id, item.account_id), item.subject)
-        }
+        CareerMailBodySheet(item, onDismiss = { selectedMail = null })
     }
     notice?.let { item ->
         SourceReadDialog(item.text("title").orEmpty(), item.text("excerpt").orEmpty(), item.text("locator").orEmpty(), {
             selectedNotice =
                 null
-        }, sourceIdentity = item.text("source_key")?.let { "source:$it" }) {
-            prepare(CareerSourceRef("mypage", item.text("id").orEmpty()), item.text("title").orEmpty())
-        }
+        }, sourceIdentity = item.text("source_key")?.let { "source:$it" })
     }
 }
 
@@ -709,7 +687,6 @@ internal fun SourceReadDialog(
     url: String,
     onDismiss: () -> Unit,
     sourceIdentity: String? = null,
-    onConsult: () -> Unit,
 ) {
     val uri = LocalUriHandler.current
     sourceIdentity?.let { CareerHomeReadEffect(it, title + "\n" + body) }
@@ -724,7 +701,6 @@ internal fun SourceReadDialog(
                 if (url.startsWith("https://")) TextButton(onClick = { uri.openUri(url) }) { Text("元の案内を開く") }
             }
         },
-        confirmButton = { TextButton(onClick = onConsult, shapes = ButtonDefaults.shapes()) { Text("この内容について相談") } },
-        dismissButton = { TextButton(onClick = onDismiss, shapes = ButtonDefaults.shapes()) { Text("閉じる") } },
+        confirmButton = { TextButton(onClick = onDismiss, shapes = ButtonDefaults.shapes()) { Text("閉じる") } },
     )
 }

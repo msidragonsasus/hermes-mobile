@@ -100,13 +100,13 @@ fun CareerHomeDetailScreen(key: HomeDetailKey) {
             target.kind == "document" -> {
                 NavigationController.navigateTo(
                     CareerConversationKey(
-                        target.thread_id ?: "global",
+                        target.thread_id?.takeUnless(::isLegacyScopedCareerThread) ?: "global",
                         target = CareerTarget("documents", target.entity_id!!, target.document_version),
                     ),
                 )
             }
 
-            target.thread_id != null -> {
+            content != null && target.thread_id != null && !isLegacyScopedCareerThread(target.thread_id) -> {
                 NavigationController.navigateTo(CareerConversationKey(target.thread_id))
             }
 
@@ -133,10 +133,7 @@ fun CareerHomeDetailScreen(key: HomeDetailKey) {
         error = error,
         onBack = { NavigationController.goBack() },
         onOpenOrigin = ::openOrigin,
-        onConsult = {
-            val thread = target.thread_id ?: target.company_id?.let { "company:$it" } ?: "global"
-            NavigationController.navigateTo(CareerConversationKey(thread))
-        },
+        onConsult = if (target.company_id == null && target.kind == "conversation") ::openOrigin else null,
         onRetry = { retry++ },
         url = content?.text("locator").orEmpty(),
         sourceFooter = {

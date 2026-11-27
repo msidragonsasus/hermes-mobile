@@ -135,6 +135,7 @@ class CompanyViews:
                 "mail": mail_page["messages"], "mail_next_cursor": mail_page["next_cursor"],
                 "mail_senders": self.mail.sender_rules(company_id),
                 "mail_status": {key: value for key, value in self.mail.status(company_id).items() if key != "cursor"},
+                # Retain the required wire field for older Android releases during a staggered update.
                 "thread_id": "company:" + company_id, "notice_cursor": cursor, "checked_at": now(),
                 "answer_states": answer_states, "es_workspace": True}
 
