@@ -19,6 +19,7 @@ internal data class MainChatRow(
     val nativeIdentity: String? = null,
     val reply: ReplyFooter? = null,
     val brainstorm: BrainstormSnapshot? = null,
+    val computerUseRunning: Boolean? = null,
 )
 
 internal const val MAIN_CHAT_WAITING_KEY = "main-chat-waiting"
@@ -53,6 +54,7 @@ internal fun planMainChatTimeline(
     allowReplyActions: Boolean = true,
     showsLivePreview: Boolean = false,
     brainstormsById: Map<String, BrainstormSnapshot> = emptyMap(),
+    turnEnded: Boolean = false,
 ): List<MainChatRow> {
     val turns = groupIntoTurnsWithStreaming(messages, streamingSlot, ledger, showsLivePreview)
     val duplicateBrainstormIds = BrainstormParser.duplicateBrainstormMessageIds(turns)
@@ -65,6 +67,7 @@ internal fun planMainChatTimeline(
                 responses = ledger.responses.filterNot { it.id == ledger.activeId },
             )
         }
+    val activeMessageIds = if (turnEnded) emptySet() else ledger.activeTurnMessageIds()
     val footers = turns.replyFooters(ReplyLifecycle(ledger = actionLedger))
     return buildList {
         var nativeTurnAnchor = "leading"
@@ -79,6 +82,7 @@ internal fun planMainChatTimeline(
 
                 is ChatTurn.Agent -> {
                     var proseIndex = 0
+                    val computerUse = turn.firstComputerUse()
                     for (entry in turn.entries) {
                         when (entry) {
                             is AgentEntry.Prose -> {
@@ -111,7 +115,15 @@ internal fun planMainChatTimeline(
 
                             is AgentEntry.ToolRow -> {
                                 val message = entry.message
-                                if (message.id !in duplicateBrainstormIds) {
+                                if (entry === computerUse) {
+                                    add(
+                                        MainChatRow(
+                                            "botscreen-${message.id}",
+                                            message,
+                                            computerUseRunning = message.id in activeMessageIds,
+                                        ),
+                                    )
+                                } else if (!entry.isCollapsedTool(computerUse, duplicateBrainstormIds)) {
                                     val snapshot = BrainstormParser.resolveForToolMessage(message, mergedBrainstorms)
                                     if (snapshot != null) {
                                         add(MainChatRow("brainstorm-" + message.id, message, brainstorm = snapshot))

@@ -64,6 +64,7 @@ data class SessionMessage(
      */
     val message_uid: String? = null,
     val finish_reason: String? = null,
+    val tool_name: String? = null,
 ) {
     val timestampText: String?
         get() = (timestamp as? JsonPrimitive)?.content

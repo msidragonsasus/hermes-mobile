@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.m57.hermescontrol.R
+import com.m57.hermescontrol.botscreen.BotScreenPreviewRow
 import com.m57.hermescontrol.data.model.BotAvatarMeta
 import com.m57.hermescontrol.ui.common.BotAvatar
 import com.m57.hermescontrol.ui.common.SettingsGroup
@@ -46,6 +47,7 @@ import com.m57.hermescontrol.ui.common.SettingsRow
 internal fun ChatHeaderStatusSheet(
     title: String,
     avatar: BotAvatarMeta?,
+    profileName: String,
     currentSessionModel: String?,
     reasoningLevel: String?,
     canDisableReasoning: Boolean?,
@@ -94,6 +96,13 @@ internal fun ChatHeaderStatusSheet(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+            ) {
+                BotScreenPreviewRow(profile = profileName, beforeOpen = onDismiss)
             }
 
             SettingsGroup(modifier = Modifier.testTag("header_sheet_specialist_actions")) {

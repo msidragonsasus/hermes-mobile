@@ -4406,6 +4406,7 @@ class ChatViewModel(
             request.resync && !running && (result["prompts"] as? List<*>)?.isEmpty() == true &&
                 snapshotInfo?.get("desktop_protocol") == "hermes-gateway-v1"
         val isIdle = !running && status == "idle" && result["hydrating"] != true
+        val noRunningTurn = !running && status == null && result["hydrating"] != true && state.responseStatusUnknown
         queueTurnObserved = running
         queueExecutionIdle = isIdle
         if (running) {
@@ -4414,20 +4415,43 @@ class ChatViewModel(
             admissionUnproven = false
             openTurnLifecycle(awaitsAdmission = false)
             _uiState.update { it.copy(isAgentTyping = true, responseStatusUnknown = false) }
-        } else if (isIdle || canonicalSettled) {
-            hasObservedActiveResponse = false
-            sealStreamingMessageIfAny()
-            streamingController.resetStreaming()
-            _streamingState.value = StreamingState(turnEnded = true)
-            _uiState.update {
-                val resumed = if (isIdle) it.settleSteerOrdering() else it
-                resumed.copy(
-                    isAgentTyping = false,
-                    responseStatusUnknown = false,
-                    isThinking = false,
-                    thinkingText = "",
-                )
-            }
+        } else if (isIdle || canonicalSettled || noRunningTurn) {
+            settleRecoveredExecution(isIdle)
+        }
+    }
+
+    private fun settleRecoveredExecution(idle: Boolean = false) {
+        hasObservedActiveResponse = false
+        queueTurnObserved = false
+        sealStreamingMessageIfAny()
+        streamingController.resetStreaming()
+        _streamingState.value = StreamingState(turnEnded = true)
+        _uiState.update {
+            val settled = if (idle) it.settleSteerOrdering() else it
+            val ledger = settled.responseLedger
+            val activeIndex = ledger.responses.indexOfFirst { record -> record.id == ledger.activeId }
+            val finishedAt = System.currentTimeMillis()
+            settled.copy(
+                isAgentTyping = false,
+                responseStatusUnknown = false,
+                isThinking = false,
+                thinkingText = "",
+                responseLedger =
+                    if (settled.responseStatusUnknown) {
+                        ledger.copy(
+                            responses = ledger.responses.mapIndexed { index, record ->
+                                val opened = index == activeIndex || (index < activeIndex && record.authority.opening != null)
+                                if (opened && record.authority.deliveryGap && record.finishedAt == null) {
+                                    record.copy(finishedAt = finishedAt)
+                                } else {
+                                    record
+                                }
+                            },
+                        )
+                    } else {
+                        ledger
+                    },
+            )
         }
     }
 
@@ -5337,7 +5361,9 @@ class ChatViewModel(
             // server defaults, including defaults edited from another bot/group settings page.
             wsClient.send(
                 WsMethods.SESSION_CREATE,
-                params = mapOf("source" to "desktop") + listOfNotNull(title?.let { "title" to it }),
+                params =
+                    mapOf("source" to WsMethods.CLIENT_SESSION_SOURCE) +
+                        listOfNotNull(title?.let { "title" to it }),
                 onSent = { id ->
                     trackSessionRequest(id, WsMethods.SESSION_CREATE, generation, createsBotChat = createsBotChat)
                 },
@@ -6320,6 +6346,7 @@ class ChatViewModel(
             mutableMapOf<String, Any>(
                 "session_id" to sessionId,
                 "omit_messages" to true,
+                "source" to WsMethods.CLIENT_SESSION_SOURCE,
             )
         if (!profile.isNullOrBlank()) {
             params["profile"] = profile
@@ -6685,6 +6712,44 @@ class ChatViewModel(
         streamingController.resetStreaming()
     }
 
+    private fun hasRecoveredStop(
+        state: ChatUiState,
+        incoming: List<SessionMessage>,
+        reply: ChatMessage?,
+    ): Boolean {
+        val visible = incoming.filterNot { it.isModelOnly || it.display_kind == "hidden" || it.isQueuedPrompt }
+        val final = visible.lastOrNull() ?: return false
+        if (final.role != "assistant" || final.finish_reason != "stop" || final.display_kind != null ||
+            final.hasDisplayProjection || final.id == null || final.id <= 0
+        ) {
+            return false
+        }
+        val ledger = state.responseLedger
+        val active = ledger.responses.singleOrNull { it.id == ledger.activeId }
+        val localIds = active?.let { (it.userIds + it.messageIds).toSet() }.orEmpty()
+        val root = visible.dropLast(1).lastOrNull { it.role == "user" }
+        val target = submissionTransport.configuredScope()?.draftTargetKey()
+        val unknownInputAt =
+            activePromptIntents.values
+                .filter {
+                    it.state == DraftState.UNKNOWN && it.savedSessionId == state.currentSessionId &&
+                        it.targetKey == target
+                }.maxOfOrNull { it.createdAt }
+        // The previous turn can finish while delivery of a newer input is still uncertain.
+        if (unknownInputAt != null && root?.timestampEpochMs?.let { it > unknownInputAt } != true) return false
+        if (active != null && active.finishedAt == null && root?.id != null && root.display_kind == null &&
+            (root.id.toLong() in active.userRowIds || root.id.toLong() == active.authority.opening?.userRowId ||
+                ledger.aliases[root.id.toString()] in active.userIds)
+        ) {
+            return true
+        }
+        // A later stop can settle execution without attributing that reply to the interrupted input.
+        val observedAt =
+            (state.messages.filter { it.id in localIds }.map { it.timestamp } +
+                listOfNotNull(reply?.timestamp, unknownInputAt)).maxOrNull() ?: return false
+        return final.timestampEpochMs?.let { it >= observedAt } == true
+    }
+
     fun syncCurrentSession(includeSubagents: Boolean = true) {
         if (includeSubagents) refreshSubagents()
         // Issue #840: a session created but never prompted has no server row
@@ -6699,6 +6764,7 @@ class ChatViewModel(
         val streamVersion = streamObservationVersion.get()
         // A read that started before the terminal or crossed another turn cannot release the hold.
         val startedAfterTerminal = _streamingState.value.turnEnded && !state.isAgentTyping && !queueTurnObserved
+        val turnVersion = turnLifecycleVersion.get()
         if (isSyncingMessages || state.isLoading || state.isLoadingOlder ||
             (!state.responseStatusUnknown && (state.isAgentTyping || _streamingState.value.streamingMessage != null))
         ) {
@@ -6752,7 +6818,26 @@ class ChatViewModel(
                                 reconciled
                             }
                         }
+                        val reply = _streamingState.value.streamingMessage ?: _streamingState.value.finalizedMessage
                         if (incoming.isNotEmpty()) clearRecoveredLiveReply()
+                        val page = result.data.pagination
+                        val reachesLatest =
+                            if (latestPaging) {
+                                nextOffset == 0 && page?.order == "latest" && page.offset == 0
+                            } else {
+                                result.data.total?.let { nextOffset + incoming.size >= it } == true
+                            }
+                        val current = _uiState.value
+                        if (state.responseStatusUnknown && current.responseStatusUnknown && reachesLatest &&
+                            wsClient.connectionStatus.value == ConnectionStatus.CONNECTED &&
+                            scope != null && sessionScope == scope &&
+                            submissionTransport.isReady(scope) && streamVersion == streamObservationVersion.get() &&
+                            turnVersion == turnLifecycleVersion.get() && !current.awaitsUserInput() &&
+                            (result.data.session_id == null || result.data.session_id == sessionId) &&
+                            hasRecoveredStop(state, incoming, reply)
+                        ) {
+                            settleRecoveredExecution()
+                        }
                     }
 
                     is NetworkResult.Failure -> {}

@@ -36,4 +36,7 @@
     <string name="bot_screen_control_taken">別のユーザーが操作を引き継いだため、配信が切断されました</string>
     <string name="bot_screen_ticket_expired">画面へのアクセスを更新できませんでした</string>
     <string name="bot_screen_not_allowed">ゲートウェイが画面へのアクセスを拒否しました</string>
+    <string name="bot_screen_operating">画面を操作中</string>
+    <string name="bot_screen_operated">画面を操作しました</string>
+    <string name="bot_screen_view">見る</string>
 </resources>

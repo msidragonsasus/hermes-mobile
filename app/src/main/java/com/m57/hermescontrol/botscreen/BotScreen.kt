@@ -1,20 +1,14 @@
 package com.m57.hermescontrol.botscreen
 
 import android.content.ClipData
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,15 +22,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
@@ -68,139 +58,16 @@ import com.m57.hermescontrol.ui.common.LoadingState
 import com.m57.hermescontrol.ui.common.NavIcon
 import com.m57.hermescontrol.ui.common.NoticeTone
 import com.m57.hermescontrol.ui.common.PrimaryPillButton
-import com.m57.hermescontrol.ui.common.SettingsDivider
-import com.m57.hermescontrol.ui.common.SettingsRow
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import okio.ByteString.Companion.decodeBase64
 
 @Composable
-private fun screenViewModel(
+internal fun screenViewModel(
     profile: String,
     live: Boolean,
 ): BotScreenViewModel =
     viewModel(
         key = "bot-screen:${AuthManager.uiPreferenceScope()}:$profile:$live",
     ) { BotScreenViewModel(profile, live) }
-
-@Composable
-internal fun BotScreenPreviewRow(profile: String) {
-    val model = screenViewModel(profile, live = false)
-    val snapshot by model.uiState.collectAsStateWithLifecycle()
-    var visible by remember { mutableStateOf(false) }
-    LifecycleStartEffect(model, visible) {
-        if (visible) model.show()
-        onStopOrDispose { model.hide() }
-    }
-    BotScreenPreviewContent(
-        snapshot = snapshot,
-        onStart = model::start,
-        onOpen = { NavigationController.navigateTo(BotScreenKey(profile)) },
-        onRetry = model::reconnect,
-        modifier = Modifier.onVisibilityChanged(minFractionVisible = 0.1f) { visible = it },
-    )
-}
-
-@Composable
-internal fun BotScreenPreviewContent(
-    snapshot: BotScreenUiState,
-    onStart: () -> Unit,
-    onOpen: () -> Unit,
-    onRetry: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val status = snapshot.status
-    val issue = snapshot.issue
-    val open = onOpen.takeIf { status?.running == true && issue != DisplayIssue.UPDATE_NEEDED }
-    val subtitle =
-        when {
-            issue == DisplayIssue.UPDATE_NEEDED -> R.string.bot_screen_update_needed
-            status == null && issue != null -> issue.message()
-            status == null -> R.string.bot_screen_checking
-            !status.supported -> R.string.bot_screen_unsupported
-            !status.installed -> R.string.bot_screen_packages_missing
-            snapshot.suppressed -> R.string.bot_screen_preview_hidden
-            status.running -> R.string.bot_screen_live
-            else -> status.stoppedMessage()
-        }
-    Column(modifier.testTag("bot_screen_preview")) {
-        SettingsRow(
-            title = stringResource(R.string.bot_screen_title),
-            subtitle = stringResource(subtitle),
-            subtitleMaxLines = Int.MAX_VALUE,
-            subtitleColor =
-                if (snapshot.suppressed || status?.startBlocked == true) {
-                    LocalHermesStatusColors.current.warning
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            leading = { Icon(Icons.Outlined.DesktopWindows, contentDescription = null) },
-        )
-        Column(Modifier.padding(horizontal = 16.dp)) {
-            snapshot.jpegDataUrl?.takeUnless { snapshot.suppressed }?.let { Thumbnail(it) }
-            when {
-                issue == DisplayIssue.UPDATE_NEEDED -> {}
-
-                status != null && status.supported && !status.installed -> {
-                    InstallHelp(status.installCommand)
-                }
-
-                open != null -> {
-                    TextButton(onClick = open) { Text(stringResource(R.string.bot_screen_open_live)) }
-                }
-
-                status?.canStart == true -> {
-                    TextButton(onClick = onStart, enabled = !snapshot.busy) {
-                        Text(
-                            stringResource(
-                                if (snapshot.busy) R.string.bot_screen_starting else R.string.bot_screen_start,
-                            ),
-                        )
-                    }
-                }
-
-                status == null && issue != null && issue != DisplayIssue.CONNECTION -> {
-                    TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
-                }
-            }
-            if (status != null && issue != null && issue != DisplayIssue.UPDATE_NEEDED) {
-                InlineNotice(stringResource(issue.message()), tone = NoticeTone.Error)
-            }
-        }
-        SettingsDivider()
-    }
-}
-
-@Composable
-private fun Thumbnail(dataUrl: String) {
-    val bitmap by produceState<Bitmap?>(null, dataUrl) {
-        value =
-            withContext(Dispatchers.Default) {
-                if (!dataUrl.startsWith(JPEG_PREFIX) || dataUrl.length > 1_500_000) return@withContext null
-                val bytes = dataUrl.removePrefix(JPEG_PREFIX).decodeBase64()?.toByteArray() ?: return@withContext null
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                if (bounds.outWidth !in 1..1920 || bounds.outHeight !in 1..1080) return@withContext null
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            }
-    }
-    bitmap?.let { frame ->
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Image(
-                bitmap = frame.asImageBitmap(),
-                contentDescription = stringResource(R.string.bot_screen_thumbnail),
-                modifier =
-                    Modifier
-                        .heightIn(max = 192.dp)
-                        .aspectRatio(frame.width.toFloat() / frame.height)
-                        .clip(MaterialTheme.shapes.medium),
-            )
-        }
-    }
-}
-
-private const val JPEG_PREFIX = "data:image/jpeg;base64,"
 
 @Composable
 private fun InstallHelp(command: String?) {
@@ -446,7 +313,7 @@ internal fun BotLiveContent(
     }
 }
 
-private fun DisplayStatus.stoppedMessage() =
+internal fun DisplayStatus.stoppedMessage() =
     when {
         needsSandboxSetup -> R.string.bot_screen_sandbox_setup
         startBlocked -> R.string.bot_screen_start_blocked
@@ -461,7 +328,7 @@ private fun DisplayControl.message() =
         DisplayControl.UNKNOWN -> R.string.bot_screen_control_unknown
     }
 
-private fun DisplayIssue.message() =
+internal fun DisplayIssue.message() =
     when (this) {
         DisplayIssue.UPDATE_NEEDED -> R.string.bot_screen_update_needed
         DisplayIssue.CONNECTION -> R.string.bot_screen_gateway_unreachable

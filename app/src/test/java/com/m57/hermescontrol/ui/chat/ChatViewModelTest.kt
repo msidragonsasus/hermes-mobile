@@ -7010,7 +7010,11 @@ class ChatViewModelTest {
             verify {
                 HermesWsClient.send(
                     WsMethods.SESSION_RESUME,
-                    mapOf("session_id" to "bot-chat-tip", "omit_messages" to true),
+                    mapOf(
+                        "session_id" to "bot-chat-tip",
+                        "omit_messages" to true,
+                        "source" to WsMethods.CLIENT_SESSION_SOURCE,
+                    ),
                     any(),
                 )
             }
@@ -7319,7 +7323,11 @@ class ChatViewModelTest {
             verify(inverse = true) {
                 HermesWsClient.send(
                     WsMethods.SESSION_RESUME,
-                    mapOf("session_id" to "bot-chat-tip", "omit_messages" to true),
+                    mapOf(
+                        "session_id" to "bot-chat-tip",
+                        "omit_messages" to true,
+                        "source" to WsMethods.CLIENT_SESSION_SOURCE,
+                    ),
                     any(),
                 )
             }
@@ -7340,7 +7348,11 @@ class ChatViewModelTest {
             verify {
                 HermesWsClient.send(
                     WsMethods.SESSION_RESUME,
-                    mapOf("session_id" to "session-from-notification", "omit_messages" to true),
+                    mapOf(
+                        "session_id" to "session-from-notification",
+                        "omit_messages" to true,
+                        "source" to WsMethods.CLIENT_SESSION_SOURCE,
+                    ),
                     any(),
                 )
             }
@@ -7378,7 +7390,11 @@ class ChatViewModelTest {
                 verify(exactly = 1) {
                     HermesWsClient.send(
                         WsMethods.SESSION_RESUME,
-                        mapOf("session_id" to "session-from-notification", "omit_messages" to true),
+                        mapOf(
+                            "session_id" to "session-from-notification",
+                            "omit_messages" to true,
+                            "source" to WsMethods.CLIENT_SESSION_SOURCE,
+                        ),
                         any(),
                     )
                 }
@@ -8882,7 +8898,11 @@ class ChatViewModelTest {
             verify {
                 HermesWsClient.send(
                     WsMethods.SESSION_RESUME,
-                    mapOf("session_id" to "session-456", "omit_messages" to true),
+                    mapOf(
+                        "session_id" to "session-456",
+                        "omit_messages" to true,
+                        "source" to WsMethods.CLIENT_SESSION_SOURCE,
+                    ),
                     any(),
                 )
             }
@@ -9563,7 +9583,11 @@ class ChatViewModelTest {
             verify {
                 HermesWsClient.send(
                     WsMethods.SESSION_RESUME,
-                    mapOf("session_id" to "session-456", "omit_messages" to true),
+                    mapOf(
+                        "session_id" to "session-456",
+                        "omit_messages" to true,
+                        "source" to WsMethods.CLIENT_SESSION_SOURCE,
+                    ),
                     any(),
                 )
             }
@@ -12438,7 +12462,9 @@ class ChatViewModelTest {
         return requests
     }
 
-    private suspend fun TestScope.interruptedRecovery(): Pair<ChatViewModel, MutableList<String>> {
+    private suspend fun TestScope.interruptedRecovery(
+        beforeReconnect: (String) -> Unit = {},
+    ): Pair<ChatViewModel, MutableList<String>> {
         val (vm, sessionId) = createViewModelWithSession()
         stubEmptySessionRests(sessionId)
         val requests = captureRecoveryResumes()
@@ -12448,6 +12474,7 @@ class ChatViewModelTest {
         fakeSubmission.ready = false
         mockConnectionStatus.value = ConnectionStatus.RECONNECTING
         runCurrent()
+        beforeReconnect(sessionId)
         fakeSubmission.ready = true
         mockConnectionStatus.value = ConnectionStatus.CONNECTED
         emitEvent(WsEvent.GatewayReady(null))
@@ -12472,6 +12499,81 @@ class ChatViewModelTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun recovery_restStopSettlesInterruptedTurn() =
+        runTest { restStopSettlesInterruptedTurn(newerTurns = false) }
+
+    @Test
+    fun recovery_laterServerTurnsSettleUnmatchedInterruptedTurn() =
+        runTest { restStopSettlesInterruptedTurn(newerTurns = true) }
+
+    @Test
+    fun recovery_resumeExplicitlyReportsNoRunningTurn() =
+        runTest {
+            val (vm, requests) = interruptedRecovery()
+            emitEvent(
+                WsEvent.RpcResult(requests.last(), mapOf("session_id" to "runtime-recovered", "running" to false)),
+            )
+            runCurrent()
+            assertFalse(vm.uiState.value.responseStatusUnknown)
+            assertFalse(vm.uiState.value.isAgentTyping)
+        }
+
+    private suspend fun TestScope.restStopSettlesInterruptedTurn(newerTurns: Boolean) {
+        fixtureClock = 1_800_000_000_000L
+        var rows = emptyList<SessionMessage>()
+        val (vm, requests) =
+            interruptedRecovery { session ->
+                coEvery { ApiClient.hermesApi.getSessionMessages(session, any(), 0, "latest", true) } answers {
+                    retrofit2.Response.success(
+                        SessionMessagesResponse(
+                            messages = rows,
+                            pagination = PaginationInfo(order = "latest", offset = 0, returned = rows.size),
+                            session_id = session,
+                        ),
+                    )
+                }
+            }
+        val partial = checkNotNull(vm.streamingState.value.streamingMessage)
+        fun turn(id: Int, time: Long, marker: String? = null) =
+            listOf(
+                SessionMessage(id = id, role = "user", timestamp = JsonPrimitive(time), display_kind = marker),
+                SessionMessage(
+                    id = id + 1,
+                    role = "assistant",
+                    content = JsonPrimitive(if (id == 3) partial.content else "Server reply"),
+                    timestamp = JsonPrimitive(time + 1),
+                    finish_reason = "stop",
+                ),
+            )
+
+        val historical = turn(1, partial.timestamp - 2_000)
+        val completed =
+            if (newerTurns) {
+                turn(5, partial.timestamp + 2_000) +
+                    turn(7, partial.timestamp + 3_000, "internal_notification")
+            } else {
+                turn(3, partial.timestamp + 1)
+            }
+        rows = historical
+        emitEvent(WsEvent.RpcResult(requests.last(), mapOf("session_id" to "runtime-recovered")))
+        runCurrent()
+        vm.syncCurrentSession(includeSubagents = false)
+        runCurrent()
+        assertTrue(vm.uiState.value.responseStatusUnknown)
+
+        rows = historical + completed.dropLast(1)
+        vm.syncCurrentSession(includeSubagents = false)
+        runCurrent()
+        assertTrue(vm.uiState.value.responseStatusUnknown)
+
+        rows = historical + completed
+        vm.syncCurrentSession(includeSubagents = false)
+        runCurrent()
+        assertFalse(vm.uiState.value.responseStatusUnknown)
+        assertFalse(vm.uiState.value.isAgentTyping)
     }
 
     @Test

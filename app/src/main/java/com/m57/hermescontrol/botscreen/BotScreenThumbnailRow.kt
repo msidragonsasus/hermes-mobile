@@ -1,0 +1,249 @@
+package com.m57.hermescontrol.botscreen
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.DesktopWindows
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.onVisibilityChanged
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.m57.hermescontrol.BotScreenKey
+import com.m57.hermescontrol.NavigationController
+import com.m57.hermescontrol.R
+import com.m57.hermescontrol.data.ws.DisplayIssue
+import com.m57.hermescontrol.theme.LocalConversationStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okio.ByteString.Companion.decodeBase64
+
+@Composable
+internal fun BotScreenPreviewRow(
+    profile: String,
+    modifier: Modifier = Modifier,
+    beforeOpen: () -> Unit = {},
+) {
+    VisibleBotScreenPreview(profile, modifier.testTag("bot_screen_preview")) { model, snapshot, rowModifier ->
+        val status = snapshot.status
+        val issue = snapshot.issue
+        val subtitle =
+            when {
+                issue == DisplayIssue.UPDATE_NEEDED -> R.string.bot_screen_update_needed
+                status == null && issue != null -> issue.message()
+                status == null -> R.string.bot_screen_checking
+                !status.supported -> R.string.bot_screen_unsupported
+                !status.installed -> R.string.bot_screen_packages_missing
+                snapshot.suppressed -> R.string.bot_screen_preview_hidden
+                issue != null -> issue.message()
+                status.running -> R.string.bot_screen_live
+                else -> status.stoppedMessage()
+            }
+        Column(rowModifier) {
+            BotScreenThumbnailRow(
+                snapshot = snapshot,
+                title = stringResource(R.string.bot_screen_title),
+                subtitle = stringResource(subtitle),
+                onOpen = {
+                    beforeOpen()
+                    NavigationController.navigateTo(BotScreenKey(profile))
+                },
+                trailing = {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+            )
+            if (status?.canStart == true && issue != DisplayIssue.UPDATE_NEEDED) {
+                TextButton(
+                    onClick = model::start,
+                    enabled = !snapshot.busy,
+                    modifier = Modifier.align(Alignment.End).padding(end = 12.dp),
+                ) {
+                    Text(stringResource(if (snapshot.busy) R.string.bot_screen_starting else R.string.bot_screen_start))
+                }
+            } else if (status == null && (issue == DisplayIssue.REQUEST_FAILED || issue == DisplayIssue.PROTOCOL)) {
+                TextButton(onClick = model::reconnect, modifier = Modifier.align(Alignment.End).padding(end = 12.dp)) {
+                    Text(stringResource(R.string.action_retry))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BotScreenConversationCard(
+    profile: String,
+    running: Boolean,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+        val cardWidth = minOf(maxWidth * 0.88f, LocalConversationStyle.current.maxWidth)
+        VisibleBotScreenPreview(profile, Modifier.widthIn(max = cardWidth)) { _, snapshot, cardModifier ->
+            Surface(
+                modifier = cardModifier.testTag("bot_screen_conversation_card"),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+            ) {
+                BotScreenThumbnailRow(
+                    snapshot = snapshot,
+                    title =
+                        stringResource(
+                            if (running) R.string.bot_screen_operating else R.string.bot_screen_operated,
+                        ),
+                    onOpen = { NavigationController.navigateTo(BotScreenKey(profile)) },
+                    trailing = {
+                        Text(
+                            text = stringResource(R.string.bot_screen_view),
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VisibleBotScreenPreview(
+    profile: String,
+    modifier: Modifier,
+    content: @Composable (BotScreenViewModel, BotScreenUiState, Modifier) -> Unit,
+) {
+    val model = screenViewModel(profile, live = false)
+    key(model) {
+        val snapshot by model.uiState.collectAsStateWithLifecycle()
+        var visible by remember { mutableStateOf(false) }
+        if (visible) {
+            LifecycleStartEffect(model) {
+                model.showPreview()
+                onStopOrDispose { model.hidePreview() }
+            }
+        }
+        content(model, snapshot, modifier.onVisibilityChanged(minFractionVisible = 0.1f) { visible = it })
+    }
+}
+
+@Composable
+private fun BotScreenThumbnailRow(
+    snapshot: BotScreenUiState,
+    title: String,
+    onOpen: () -> Unit,
+    subtitle: String? = null,
+    trailing: @Composable () -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.medium)
+                .clickable(
+                    onClickLabel = stringResource(R.string.bot_screen_view),
+                    role = Role.Button,
+                    onClick = onOpen,
+                ).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        val status = snapshot.status
+        val showThumbnail =
+            status?.running == true && status.supported && status.installed &&
+                !snapshot.suppressed && snapshot.issue == null
+        BotScreenThumbnail(snapshot.jpegDataUrl.takeIf { showThumbnail })
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        trailing()
+    }
+}
+
+@Composable
+private fun BotScreenThumbnail(dataUrl: String?) {
+    val bitmap =
+        if (dataUrl == null) {
+            null
+        } else {
+            val decoded by produceState<Bitmap?>(null, dataUrl) {
+                value = withContext(Dispatchers.Default) { decodeThumbnail(dataUrl) }
+            }
+            decoded
+        }
+
+    Box(
+        Modifier
+            .width(96.dp)
+            .aspectRatio(1.6f)
+            .clip(MaterialTheme.shapes.medium)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap == null) {
+            Icon(
+                imageVector = Icons.Outlined.DesktopWindows,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(24.dp),
+            )
+        } else {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = stringResource(R.string.bot_screen_thumbnail),
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+private const val JPEG_PREFIX = "data:image/jpeg;base64,"
+
+private fun decodeThumbnail(dataUrl: String): Bitmap? {
+    if (!dataUrl.startsWith(JPEG_PREFIX) || dataUrl.length > 1_500_000) return null
+    val bytes = dataUrl.removePrefix(JPEG_PREFIX).decodeBase64()?.toByteArray() ?: return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth !in 1..1920 || bounds.outHeight !in 1..1080) return null
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+}

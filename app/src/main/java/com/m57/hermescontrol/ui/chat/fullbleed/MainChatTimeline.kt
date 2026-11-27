@@ -50,6 +50,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.m57.hermescontrol.R
+import com.m57.hermescontrol.botscreen.BotScreenConversationCard
 import com.m57.hermescontrol.data.model.Attachment
 import com.m57.hermescontrol.theme.LocalChatFontScale
 import com.m57.hermescontrol.ui.chat.ChatBubble
@@ -86,6 +87,7 @@ internal fun MainChatTimeline(
     state: ChatUiState,
     messages: List<ChatMessage>,
     agentDisplayName: String?,
+    profileName: String,
     streaming: State<StreamingState>,
     headerHeight: Dp,
     scrollController: ChatScrollController,
@@ -103,6 +105,9 @@ internal fun MainChatTimeline(
     val listState = scrollPosition.listState
     val slot by remember(streaming) {
         derivedStateOf(structuralEqualityPolicy()) { streaming.value.streamingMessage?.mainChatStreamingSlot() }
+    }
+    val turnEnded by remember(streaming) {
+        derivedStateOf { streaming.value.turnEnded }
     }
     val awaitingInput = state.awaitsUserInput()
     val activeLedger = state.responseLedger
@@ -142,6 +147,7 @@ internal fun MainChatTimeline(
             waiting,
             showsLivePreview,
             state.brainstormsById,
+            turnEnded,
         ) {
             planMainChatTimeline(
                 messages,
@@ -151,6 +157,7 @@ internal fun MainChatTimeline(
                 allowReplyActions = !awaitingInput,
                 showsLivePreview = showsLivePreview,
                 brainstormsById = state.brainstormsById,
+                turnEnded = turnEnded,
             )
         }
     val clarify = state.clarifyRequest
@@ -282,6 +289,10 @@ internal fun MainChatTimeline(
 
                     message.clarifyInfo != null -> {
                         MainChatClarification(message.clarifyInfo, viewModel)
+                    }
+
+                    row.computerUseRunning != null -> {
+                        BotScreenConversationCard(profile = profileName, running = row.computerUseRunning)
                     }
 
                     row.brainstorm != null -> {

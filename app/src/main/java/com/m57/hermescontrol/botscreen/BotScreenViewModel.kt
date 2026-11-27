@@ -53,6 +53,7 @@ internal class BotScreenViewModel(
     private val state = MutableStateFlow(BotScreenUiState())
     val uiState = state.asStateFlow()
 
+    private var previewUsers = 0
     private var lifecycleJob: Job? = null
     private var boundScope: CoroutineScope? = null
     private var connection: DisplayConnection? = null
@@ -61,6 +62,15 @@ internal class BotScreenViewModel(
     private var statusVersion = 0L
     private var leaseVersion = 0L
     private var acquiring = false
+
+    // A sheet and multiple visible chat cards can share one preview ViewModel.
+    fun showPreview() {
+        if (previewUsers++ == 0) show()
+    }
+
+    fun hidePreview() {
+        if (--previewUsers == 0) hide()
+    }
 
     fun show() {
         if (lifecycleJob != null) return

@@ -26,14 +26,8 @@ internal fun mapServerMessages(
             .filter { it.reasoningText.isNotBlank() && it.displayKind != "hidden" && !it.hasServerDisplayProjection }
             .associateBy { it.content }
 
-    // Tool rows in the REST transcript carry NO tool name — the live WS
-    // stream was the only source of `toolName`. Match each REST tool row
-    // to its WS counterpart by RESULT CONTENT (not position — pagination
-    // and mixed cache state make positional mapping misalign, leaving
-    // the newest call with a null name → generic "tool" bubble). When a
-    // match is found the live message is reused wholesale (same id +
-    // toolName + rich payload), so persistence upserts the same row
-    // instead of accumulating a second `rest-` copy in Room. Issue #771.
+    // Older REST transcripts omit tool names. Match their results to live rows so
+    // their identity and rich payload survive a refresh. Issue #771.
     val liveToolByResult = linkedMapOf<String, ChatMessage>()
     liveMessages
         .filter { it.role == MessageRole.TOOL }
@@ -172,6 +166,7 @@ internal fun mapServerMessages(
                 role = role,
                 content = finalContent,
                 reasoningText = finalReasoning,
+                toolName = msg.tool_name?.takeIf { role == MessageRole.TOOL && it.isNotBlank() },
                 toolCallId = msg.toolCallId,
                 attachments = attachments,
                 timestamp = timestamp,

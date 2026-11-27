@@ -741,6 +741,7 @@ fun ChatScreen(
                         state = state,
                         messages = visibleMessages,
                         agentDisplayName = activeAgentName,
+                        profileName = activeProfileName,
                         streaming = streamingState,
                         headerHeight = headerHeight,
                         scrollController = scrollController,
@@ -1009,6 +1010,7 @@ fun ChatScreen(
             ChatHeaderStatusSheet(
                 title = activeTitle,
                 avatar = chatAvatar,
+                profileName = activeProfileName,
                 currentSessionModel = state.currentSessionModel,
                 reasoningLevel = state.reasoningLevel,
                 canDisableReasoning = state.currentModelCapabilities?.can_disable_reasoning,

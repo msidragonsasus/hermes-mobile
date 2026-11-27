@@ -80,6 +80,25 @@ class BotScreenViewModelTest {
         }
 
     @Test
+    fun pollsUntilTheLastPreviewHides() =
+        runTest {
+            val model = model(live = false) { _, _ -> screenFields(running = false) }
+            model.showPreview()
+            model.showPreview()
+            runCurrent()
+            assertEquals(1, calls.count { it.first == WsMethods.DISPLAY_STATUS })
+
+            model.hidePreview()
+            advanceTimeBy(4_001)
+            assertEquals(2, calls.count { it.first == WsMethods.DISPLAY_STATUS })
+
+            model.hidePreview()
+            advanceTimeBy(4_001)
+            assertEquals(2, calls.count { it.first == WsMethods.DISPLAY_STATUS })
+            assertEquals(BotScreenUiState(), model.uiState.value)
+        }
+
+    @Test
     fun startsAStoppedScreenAndClearsStateOnConnectionLoss() =
         runTest {
             val model = model(live = false) { method, _ -> screenFields(running = method == WsMethods.DISPLAY_START) }
