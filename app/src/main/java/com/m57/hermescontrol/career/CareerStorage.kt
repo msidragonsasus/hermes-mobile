@@ -64,11 +64,10 @@ internal class CareerStorage(
             writeDurably {
                 importCareerPreferences(
                     keys,
-                    read = { key ->
-                        checkNotNull(
-                            preferences.getString(key, null),
-                        ) { "Career storage contains an unreadable entry." }
-                    },
+                    // AndroidX EncryptedSharedPreferences stores an encrypted __NULL__ sentinel
+                    // for putString(key, null) instead of removing the XML entry, so getString()
+                    // legitimately returns null for cleared keys. Real decryption errors throw.
+                    read = { key -> preferences.getString(key, null) },
                     write = { dao.importLegacy(it) },
                 )
                 prune()
@@ -118,6 +117,13 @@ internal class CareerStorage(
         // Draft-only saves reuse the last server snapshot without reading its payload.
         if (snapshot != null) writeCache("$key-snapshot", snapshot)
     }
+
+    suspend fun saveDurableEntries(entries: List<Pair<String, String>>) =
+        writeDurably {
+            entries.forEach { (key, value) ->
+                dao.write(key, value, cacheBytes = null, writtenAt = 0)
+            }
+        }
 
     suspend fun save(
         key: String,
@@ -263,7 +269,7 @@ private class CareerCacheBudget(
 
 internal suspend fun importCareerPreferences(
     keys: List<String>,
-    read: (String) -> String,
+    read: (String) -> String?,
     write: suspend (CareerBlob) -> Unit,
 ) {
     val budget = CareerCacheBudget()
@@ -286,18 +292,19 @@ internal suspend fun importCareerPreferences(
     }
     for ((index, key) in ordered.withIndex()) {
         val order = (ordered.size - index).toLong()
-        when (careerBlobKind(key)) {
+        val kind = careerBlobKind(key) ?: continue
+        val raw = read(key) ?: continue
+        when (kind) {
             CareerBlobKind.CACHE -> {
-                writeCache(key, read(key), order)
+                writeCache(key, raw, order)
             }
 
             CareerBlobKind.DURABLE -> {
-                write(CareerBlob(key, read(key)))
+                write(CareerBlob(key, raw))
             }
 
             CareerBlobKind.COACH -> {
                 // Keep unknown fields and malformed records intact for recovery.
-                val raw = read(key)
                 val state =
                     try {
                         Json.parseToJsonElement(raw) as? JsonObject
@@ -311,10 +318,6 @@ internal suspend fun importCareerPreferences(
                     write(CareerBlob(key, JsonObject(state - "snapshot").toString()))
                     writeCache("$key-snapshot", snapshot.toString(), order)
                 }
-            }
-
-            null -> {
-                continue
             }
         }
     }

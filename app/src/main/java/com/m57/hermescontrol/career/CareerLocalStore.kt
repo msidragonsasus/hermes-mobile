@@ -50,12 +50,9 @@ class CareerLocalStore(
         val scopedKey = "$scope/ui/$key"
         val store = storage()
         if (careerBlobKind(scopedKey) == null) {
-            check(
-                store.preferences
-                    .edit()
-                    .putString(scopedKey, value)
-                    .commit(),
-            ) { "端末に保存できません。入力は保持しています。" }
+            val editor = store.preferences.edit()
+            if (value == null) editor.remove(scopedKey) else editor.putString(scopedKey, value)
+            check(editor.commit()) { "端末に保存できません。入力は保持しています。" }
         } else {
             store.save(scopedKey, value)
         }
@@ -68,18 +65,13 @@ class CareerLocalStore(
         recoveryEntries: List<CareerNewConversation>,
     ) = withContext(Dispatchers.IO) {
         val store = storage()
-        store.saveCoach(
-            "$scope/thread/${entry.threadId}/coach",
-            json.encodeToString(CareerCoachCache(draft = draft)),
-            snapshot = null,
+        store.saveDurableEntries(
+            listOf(
+                "$scope/thread/${entry.threadId}/coach" to json.encodeToString(CareerCoachCache(draft = draft)),
+                "$scope/ui/${entry.registryKey}" to json.encodeToString(entry),
+                "$scope/ui/$recoveryKey" to json.encodeToString(recoveryEntries),
+            ),
         )
-        check(
-            store.preferences
-                .edit()
-                .putString("$scope/ui/${entry.registryKey}", json.encodeToString(entry))
-                .putString("$scope/ui/$recoveryKey", json.encodeToString(recoveryEntries))
-                .commit(),
-        ) { "相談の下書きを端末に保存できません。" }
     }
 
     suspend fun hasPendingThread(threadId: String): Boolean =

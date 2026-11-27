@@ -103,6 +103,22 @@ class CareerStorageTest {
         }
 
     @Test
+    fun importSkipsLegacyNullTombstonesWithoutFailing() =
+        runTest {
+            val clearedUi = "$scope/ui/thread-operation"
+            val clearedCache = "$scope/company/stale"
+            val kept = "$scope/es/offer"
+            val rows = mutableMapOf<String, CareerBlob>()
+            importCareerPreferences(
+                listOf(clearedUi, clearedCache, kept),
+                read = { key -> if (key == kept) """{"drafts":{}}""" else null },
+                write = { rows[it.key] = it },
+            )
+            assertEquals(setOf(kept), rows.keys)
+            assertEquals("""{"drafts":{}}""", rows.getValue(kept).payload)
+        }
+
+    @Test
     fun runtimeEvictionRespectsByteAndEntryBudgetsInRecencyOrder() {
         val newestFirst =
             listOf(
