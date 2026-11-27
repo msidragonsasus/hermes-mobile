@@ -11,7 +11,22 @@ internal fun careerBrowserPageText(
     text: String,
     limit: Int = CAREER_BROWSER_PAGE_TEXT_LIMIT,
 ): String {
-    val normalized = text.replace(Regex("""(?U)\s+"""), " ").trim()
+    // Android's ICU regex engine rejects Java's (?U) inline flag; collapse Unicode whitespace directly.
+    val normalized =
+        buildString(minOf(text.length, limit + 1)) {
+            var pendingSpace = false
+            for (char in text) {
+                if (char.isWhitespace()) {
+                    if (isNotEmpty()) pendingSpace = true
+                } else {
+                    if (pendingSpace) {
+                        append(' ')
+                        pendingSpace = false
+                    }
+                    append(char)
+                }
+            }
+        }
     if (normalized.length <= limit) return normalized
     return normalized.take(limit - 1).trimEnd { it.isHighSurrogate() || it.isWhitespace() } + "…"
 }
@@ -46,7 +61,7 @@ internal fun careerBrowserPageTextScript(origin: String): String =
         !controls.some(control => selection.getRangeAt(0).intersectsNode(control))
         ? selection.toString().trim() : '';
       const normalize = value => value.replace(/\s+/gu, ' ').trim();
-      let text = normalize(selected || document.body.innerText);
+      let text = normalize(selected || document.body.innerText || '');
       if (!selected) {
         // innerText already excludes live input values. Omit editable text and static control text too.
         for (const control of controls) {

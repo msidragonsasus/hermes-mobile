@@ -10,7 +10,8 @@ import org.junit.Test
 class CareerBrowserPageTest {
     @Test
     fun whitespaceNormalizesAndCharacterLimitAvoidsSplittingSurrogatePairs() {
-        assertEquals("説明 本文", careerBrowserPageText("  説明 \n\t　本文  "))
+        assertEquals("説明 本文", careerBrowserPageText("  説明 \n\t　\u00A0本文  "))
+        assertEquals("", careerBrowserPageText(" \t\n　\u00A0 "))
         assertEquals("あ…", careerBrowserPageText("あ😀続き", limit = 3))
         val capped = careerBrowserPageText("あ".repeat(12_001))
         assertEquals(12_000, capped.length)

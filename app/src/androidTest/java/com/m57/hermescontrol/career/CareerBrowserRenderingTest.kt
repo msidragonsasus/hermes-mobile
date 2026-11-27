@@ -208,10 +208,19 @@ class CareerBrowserRenderingTest {
                 )
                 assertEquals("\"Application information\"", evaluate(browser, careerBrowserPageTextScript(origin)))
                 evaluate(browser, "window.getSelection().removeAllRanges()")
-                assertEquals(
-                    "\"Application information Omit this sentence\"",
-                    evaluate(browser, careerBrowserPageTextScript(origin)),
-                )
+                val fullText = evaluate(browser, careerBrowserPageTextScript(origin))
+                assertEquals("\"Application information Omit this sentence\"", fullText)
+                val draft =
+                    checkNotNull(
+                        careerBrowserPageDraft(
+                            "採用　案内",
+                            checkNotNull(CareerBrowserPolicy.parse("$origin/company?token=secret")),
+                            fullText,
+                        ),
+                    )
+                assertTrue(draft.contains("採用 案内\n$origin/company"))
+                assertTrue(draft.contains("Application information Omit this sentence"))
+                assertFalse(draft.contains("secret"))
             } finally {
                 onMain { browser.dispose() }
             }
