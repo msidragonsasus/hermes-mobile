@@ -67,9 +67,10 @@ def page(rows, offset, limit, key):
 
 
 class CompanyDataHub:
-    def __init__(self, store):
+    def __init__(self, store, *, scoped_company_id=None):
         self.store = store
         self.root = store.directory.resolve() / "company-data"
+        self.scoped_company_id = scoped_company_id
 
     def companies(self, query="", offset=0, limit=30):
         query = text(query, 200).casefold()
@@ -78,6 +79,8 @@ class CompanyDataHub:
                 "SELECT id,data FROM entities WHERE kind='companies' ORDER BY id")]
         companies = []
         for company_id, data in rows:
+            if self.scoped_company_id and company_id != self.scoped_company_id:
+                continue
             name = str(data.get("name") or data.get("title") or company_id)
             if not data.get("deleted_at") and (query in name.casefold() or query in company_id.casefold()):
                 companies.append({"id": company_id, "name": name})
@@ -86,6 +89,8 @@ class CompanyDataHub:
     @contextmanager
     def directory(self, company_id, *, create=False):
         text(company_id, 200, required=True)
+        if self.scoped_company_id and company_id != self.scoped_company_id:
+            raise CareerError("company_data_scope_conflict", "この相談に関連付けた企業のデータ置き場を指定してください。", 403)
         with self.store.connect() as db:
             company = self.store.entity(db, "companies", company_id)
         if not company or company["data"].get("deleted_at"):

@@ -38,7 +38,7 @@ Androidの企業詳細から資料を検索・作成・編集・削除できる�
 
 - 保存先は `$CAREER_DATA_DIR/company-data/<企業IDのSHA-256>/<資料ID>.json`。企業IDは既存の企業DBと照合する。資料はUTF-8のタイトル、分類、タグ、出典URL、テキスト本文、出典種別、版、日時を持つ。書き込みは企業単位のファイルロックと原子的な置き換えを使う。DB単体のバックアップとは別に、`company-data` ディレクトリも保全する。
 - Dashboardの認証済み `/api/plugins/career/companies/{company_id}/data` は `GET`（`query`、`offset`、`limit`）と `POST`。`/{item_id}` は `GET`、`PUT`（本文と `expected_version`）、`DELETE`（クエリに `expected_version`）。ページ抜粋は `/page-excerpts` へ `POST`。作成を再試行するクライアントは同じ資料IDと内容を送る。
-- 通常のCareerプラグインは `career` ツールセットに `career_company_data_read`（`companies`、`list`、`get`）と `career_company_data_write`（`create`、`append`）を登録する。メインエージェントは `career:company-data` スキルから利用手順を確認できる。`get` の長文は `next_offset` で続きが読める。`append` は取得済みの `expected_version` を使う。
+- `career_company_data_read`（`companies`、`list`、`get`）と `career_company_data_write`（`create`、`append`、`update`）は `career` と `career_coach` ツールセットから使える。ESは `category: "ES"` で保存する。利用手順は `career:company-data` スキルに記載。`get` の長文は `next_offset` で続きが読める。`append` と `update` は読取時の `version` を `expected_version` に指定する。
 - 専門bot用の `specialist_api.py` は同じツールを選択的に登録する入口を提供する。専門botホストでCareer Appの読取に `career_company_data_read`、書込に `career_company_data_write` を含め、Dashboardと同じ `CAREER_DATA_DIR` を指定する。ホストの登録・実行許可を適用したうえで、両者が同じJSONを読む。既存のメール連携の `workspace_reader.py` はGmail専用。
 - 旧企業・募集別の会話はAndroidの相談一覧とHomeの会話カードから除外する。会話の保存テーブルと履歴APIを保持する。ESの版・設問の参照は全体相談に引き継ぐ。
 

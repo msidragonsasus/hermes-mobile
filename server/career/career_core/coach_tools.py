@@ -4,6 +4,8 @@ import copy
 from .coach_skills import read_skill
 from .coach_store import CoachStore
 from .collection_store import CollectionStore, document_context
+from .company_data import CompanyDataHub
+from .company_data_tools import READ_TOOL, WRITE_TOOL
 from .company_views import CompanyViews
 from .context_bundle import select_context, source_work
 from .sharing import context_records, save_context_patch
@@ -12,6 +14,27 @@ from .shared import check_expected, correct_fact, current_state, next_id, save_d
 from .store import CareerError, SHARED, Store, encoded
 
 TOOLS = ("career_context", "career_skill", "career_fetch", "career_save", "career_checkpoint", "career_count", "career_recall", "career_app")
+RUNTIME_TOOLS = (*TOOLS, READ_TOOL, WRITE_TOOL)
+
+
+def company_data_hub(name, metadata):
+    from .native_coach import PROFILE, host_identity, native_store
+
+    session = metadata.get("session_id") or ""
+    if not session.startswith("career-run:"):
+        try:
+            profile, home = host_identity()
+        except CareerError as error:
+            if error.code != "coach_host_unavailable":
+                raise
+            return CompanyDataHub(Store())
+        if profile != PROFILE and not (home / "career-coach.json").is_file():
+            return CompanyDataHub(Store())
+    store = native_store()
+    run = CoachTools(CoachStore(store)).authorize(metadata)
+    if name == WRITE_TOOL and run["kind"] in {"daily", "research"}:
+        raise CareerError("daily_scope", "日次作業では企業データ置き場に保存できません。", 403)
+    return CompanyDataHub(store, scoped_company_id=run["request"].get("scope", {}).get("company_id"))
 
 
 class CoachTools:

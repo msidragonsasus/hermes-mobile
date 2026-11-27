@@ -12,7 +12,7 @@ from career_core.api import create_router
 from career_core.coach_execution import CODEX_BASE, ExecutionPolicy, codex_account_headers, discover_codex_models, discover_models, runtime_credentials, wire_effort
 from career_core.coach_runtime import HermesCoachRuntime, make_agent, verify_wire
 from career_core.coach_store import CoachStore
-from career_core.coach_tools import CoachTools, TOOLS
+from career_core.coach_tools import CoachTools, RUNTIME_TOOLS
 from career_core.coach_worker import CoachWorker, enqueue_daily
 from career_core.shared import save_document
 from career_core.store import CareerError, Store, encoded
@@ -339,7 +339,7 @@ class RuntimeWireTests(unittest.TestCase):
             def close(inner):
                 pass
         modules = {"run_agent": types.SimpleNamespace(AIAgent=Agent), "model_tools": types.SimpleNamespace(
-            get_tool_definitions=lambda **kwargs: [{"function": {"name": name}} for name in TOOLS])}
+            get_tool_definitions=lambda **kwargs: [{"function": {"name": name}} for name in RUNTIME_TOOLS])}
         value = {"api_key": "synthetic", "provider": "openai-codex", "base_url": CODEX_BASE, "api_mode": "codex_responses"}
         with patch.dict(sys.modules, modules), patch("career_core.coach_runtime.credentials", return_value=value), patch("career_core.coach_runtime.wire_effort"):
             agent = make_agent("career-run:unit", "test", execution=SECOND, on_execution=diagnostics.append)

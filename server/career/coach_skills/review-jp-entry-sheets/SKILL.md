@@ -24,7 +24,8 @@ description: 日本の新卒採用向けESの既存本文を、設問回答性�
 6. 方向を大きく変える不足だけ最大3問する。既知事実だけで改善できる場合は先に修正版を出す。
 7. 元文の本人らしい表現と有効な具体性を残し、確認済み事実だけで再構成する。
 8. 文字数、禁止文字、他設問との候補者像の重複を確認する。
-9. Hermes版は依頼された修正版をcareer_saveでstatus:draftingの新しい版として保存し、提出・採用の本人操作とは区別する。直接GitHubを使う互換経路では、本人が候補を採用した後だけimmutableな新しい版をcreateし、成功後にSHA-safeにstate pointerを更新する。失敗時は本文を失わず旧版を有効維持し、orphanを報告して自動削除しない。Local v3互換時だけ従来scriptを使う。
+9. Hermes版は企業別の修正版を `career_company_data_read(action="companies")` で特定した企業のデータ置き場へ `career_company_data_write` の `category: "ES"` で保存する。`list` / `get` で設問と職種が一致する既存項目を確かめ、`expected_version` を指定して `update` する。初めてデータ置き場に保存する設問や別コピーは `create` を使う。タイトルとタグは設問を識別できるものにし、Markdown本文には設問・字数条件と実測値・修正後の回答本文を記す。企業が見つからない場合や特定できない場合は保存先を本人に確認し、修正後の本文をチャットに提示する。
+10. Hermes版は依頼された修正版をcareer_saveでstatus:draftingの新しい版として保存し、提出・採用の本人操作とは区別する。直接GitHubを使う互換経路では、本人が候補を採用した後だけimmutableな新しい版をcreateし、成功後にSHA-safeにstate pointerを更新する。失敗時は本文を失わず旧版を有効維持し、orphanを報告して自動削除しない。Local v3互換時だけ従来scriptを使う。
 
 ## 出力
 

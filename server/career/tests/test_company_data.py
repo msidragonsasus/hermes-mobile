@@ -2,7 +2,9 @@ import hashlib
 import importlib.util
 import json
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -11,8 +13,9 @@ from fastapi.testclient import TestClient
 
 from career_core.api import create_router
 from career_core.company_data import CompanyDataHub
-from career_core.company_data_tools import READ_TOOL, WRITE_TOOL
+from career_core.company_data_tools import READ_TOOL, WRITE_TOOL, register_company_data_tools
 from career_core.coach_store import CoachStore
+from career_core.coach_tools import RUNTIME_TOOLS
 from career_core.home import HomeView
 from career_core.locking import job_lock
 from career_core.store import CareerError, Store
@@ -21,6 +24,7 @@ from career_core.threads import create_thread, list_threads
 ITEM = "a" * 32
 NOTE = {"title": "会社説明会", "category": "面接対策", "tags": ["説明会", "成長"],
         "source_url": "https://example.test/company", "body": "資本構成\n働き方のメモ"}
+UPDATE = {"action": "update", "company_id": "one", "item_id": ITEM, "expected_version": 1}
 
 
 @pytest.fixture
@@ -46,6 +50,87 @@ def client(store):
 
     app.include_router(create_router(lambda: store))
     return TestClient(app)
+
+
+@pytest.fixture
+def data_tools(store):
+    tools = {}
+    register_company_data_tools(lambda **tool: tools.update({tool["name"]: tool}), lambda: store, serialize=False)
+    return tools
+
+
+def test_update_full_payload_and_partial_metadata_preserve_latest_fields(data_tools):
+    read = data_tools[READ_TOOL]["handler"]
+    write = data_tools[WRITE_TOOL]["handler"]
+    schema = data_tools[WRITE_TOOL]["schema"]["parameters"]
+    assert schema["required"] == ["action", "company_id", "item_id"]
+    assert "update" in schema["properties"]["action"]["enum"]
+    assert write(dict(NOTE, action="create", company_id="one", item_id=ITEM))["version"] == 1
+
+    revised = {"title": "応募条件", "category": "募集情報", "tags": ["選考"],
+               "source_url": "https://example.test/recruit", "body": "募集案内を更新"}
+    assert write(dict(UPDATE, **revised))["version"] == 2
+    request = {"action": "get", "company_id": "one", "item_id": ITEM}
+    item = read(request)
+    assert {key: item[key] for key in revised} == revised
+    assert write(dict(UPDATE, expected_version=2, body="本文だけ更新"))["version"] == 3
+    item = read(request)
+    assert {key: item[key] for key in revised} == dict(revised, body="本文だけ更新")
+    assert write(dict(UPDATE, expected_version=3, tags=[], source_url=""))["version"] == 4
+    item = read(request)
+    assert {key: item[key] for key in revised} == dict(revised, body="本文だけ更新", tags=[], source_url="")
+
+
+def test_update_conflict_and_missing_item(data_tools, store):
+    write = data_tools[WRITE_TOOL]["handler"]
+    assert write(dict(UPDATE, body="不明な項目")) == {"error": "company_data_not_found"}
+    hub = CompanyDataHub(store)
+    hub.create("one", dict(NOTE, id=ITEM))
+    assert write(dict(UPDATE, body="最新版"))["version"] == 2
+    assert write(dict(UPDATE, title="古い版からの修正")) == {"error": "company_data_conflict"}
+    assert hub.get("one", ITEM)["body"] == "最新版"
+    hub.change("one", ITEM, 2)
+    assert write(dict(UPDATE, expected_version=2, body="削除済み")) == {"error": "company_data_not_found"}
+
+
+def test_update_rejects_change_between_read_and_write(data_tools, store, monkeypatch):
+    hub = CompanyDataHub(store)
+    hub.create("one", dict(NOTE, id=ITEM))
+    get = CompanyDataHub.get
+
+    def get_before_concurrent_change(self, company_id, item_id):
+        current = get(self, company_id, item_id)
+        hub.change(company_id, item_id, current["version"], append="別の操作で追記")
+        return current
+
+    monkeypatch.setattr(CompanyDataHub, "get", get_before_concurrent_change)
+    assert data_tools[WRITE_TOOL]["handler"](dict(UPDATE, title="タイトル更新")) == {
+        "error": "company_data_conflict"
+    }
+    current = get(hub, "one", ITEM)
+    assert current["title"] == NOTE["title"] and current["body"].endswith("別の操作で追記")
+
+
+@pytest.mark.parametrize("overrides", [
+    {}, {"body": "修正", "expected_version": None}, {"body": "修正", "expected_version": True},
+    {"body": "修正", "expected_version": "1"}, {"body": "修正", "expected_version": 0},
+    {"body": "修正", "company_id": None}, {"body": "修正", "item_id": 1},
+    {"title": 1}, {"category": None}, {"tags": "ES"}, {"tags": [1]}, {"source_url": []},
+    {"body": []}, {"body": "  "},
+])
+def test_update_invalid_arguments(data_tools, store, overrides):
+    hub = CompanyDataHub(store)
+    original = hub.create("one", dict(NOTE, id=ITEM))
+    assert data_tools[WRITE_TOOL]["handler"](dict(UPDATE, **overrides)) == {"error": "invalid_company_data"}
+    assert hub.get("one", ITEM) == original
+
+
+def test_create_and_append_require_action_fields(data_tools):
+    write = data_tools[WRITE_TOOL]["handler"]
+    identity = {"company_id": "one", "item_id": ITEM}
+    for request in ({"action": "create", "title": "新規資料"}, {"action": "append", "expected_version": 1},
+                    {"action": "append", "body": "補足"}, {"action": "update", "body": "修正"}):
+        assert write(dict(identity, **request)) == {"error": "invalid_company_data"}
 
 
 def test_crud_search_retry_and_isolation(client, store):
@@ -139,7 +224,8 @@ def test_workspace_path_uses_company_hash_and_rejects_symlinks(store, tmp_path):
     assert target.read_text(encoding="utf-8") == "outside"
 
 
-def test_main_and_specialist_tools_share_workspace_and_bound_reads(store, client, monkeypatch):
+@pytest.fixture
+def plugin_tools(store, monkeypatch):
     monkeypatch.setenv("CAREER_DATA_DIR", str(store.directory))
     root = Path(__file__).resolve().parents[1]
     spec = importlib.util.spec_from_file_location("career_plugin_for_data_test", root / "__init__.py",
@@ -148,6 +234,8 @@ def test_main_and_specialist_tools_share_workspace_and_bound_reads(store, client
     monkeypatch.setitem(sys.modules, spec.name, plugin)
     spec.loader.exec_module(plugin)
     specialist = __import__(spec.name + ".specialist_api", fromlist=["register_specialist_tools"])
+    custom_toolset = Mock()
+    monkeypatch.setitem(sys.modules, "toolsets", SimpleNamespace(create_custom_toolset=custom_toolset))
     ctx = Mock()
     plugin.register(ctx)
     main = {call.kwargs["name"]: call.kwargs["handler"] for call in ctx.register_tool.call_args_list}
@@ -159,6 +247,13 @@ def test_main_and_specialist_tools_share_workspace_and_bound_reads(store, client
     read_only = {}
     specialist.register_specialist_tools(lambda name, schema, handler: read_only.update({name: handler}), access="read")
     assert set(read_only) == {READ_TOOL, "career_read"}
+    assert custom_toolset.call_args.args[0] == "career_coach"
+    assert set(custom_toolset.call_args.kwargs["tools"]) == set(RUNTIME_TOOLS) <= main.keys()
+    return main, tools, read_only
+
+
+def test_main_and_specialist_tools_share_workspace_and_bound_reads(plugin_tools, client, monkeypatch):
+    main, tools, read_only = plugin_tools
     assert json.loads(read_only["career_read"]({"kind": "companies", "id": "one"}))["entities"][0]["id"] == "one"
     assert json.loads(tools["career_propose"]({"kind": "company_mail_senders"}))["error"] == "invalid_proposal"
     assert tools[READ_TOOL]({"action": "companies", "query": "example"})["companies"] == [{"id": "two", "name": "Example Corp."}]
@@ -177,6 +272,95 @@ def test_main_and_specialist_tools_share_workspace_and_bound_reads(store, client
     assert client.get(f"/companies/one/data/{ITEM}").json()["body"].endswith("\n\n追記")
     monkeypatch.delenv("CAREER_DATA_DIR")
     assert tools[READ_TOOL]({"action": "companies"})["error"] == "career_store_unavailable"
+
+
+def test_es_round_trip_through_main_and_read_only_specialist(plugin_tools):
+    main, _, read_only = plugin_tools
+    read = read_only[READ_TOOL]
+    write = main[WRITE_TOOL]
+    company = read({"action": "companies", "query": "テスト社"})["companies"][0]
+    request = {"company_id": company["id"], "item_id": ITEM}
+    body = "## 設問\n志望理由を述べてください。\n\n## 字数\n上限: 200字\n\n## 本文\n改善を続ける姿勢に共感しました。"
+    saved = json.loads(write(dict(request, action="create", title="ES: 志望動機", category="ES", tags=["ES"], body=body)))
+    listing = read({"action": "list", "company_id": company["id"], "query": "ES"})
+    assert [(item["id"], item["category"]) for item in listing["items"]] == [(ITEM, "ES")]
+    item = read(dict(request, action="get"))
+    assert item["body"] == body and item["version"] == saved["version"] == 1
+    assert WRITE_TOOL not in read_only
+    revised = body.replace("改善を続ける姿勢", "現場の改善を支える姿勢")
+    assert json.loads(write(dict(request, action="update", body=revised, expected_version=item["version"])))["version"] == 2
+    item = read(dict(request, action="get"))
+    assert (item["id"], item["category"], item["tags"], item["body"], item["version"]) == (ITEM, "ES", ["ES"], revised, 2)
+
+
+def test_coach_company_data_tools_respect_run_and_company_scope(plugin_tools, store, monkeypatch):
+    from career_core import native_coach
+
+    monkeypatch.setattr(native_coach, "native_store", lambda: store)
+    main, _, _ = plugin_tools
+    CoachStore(store)
+    hub = CompanyDataHub(store)
+    hub.create("one", dict(NOTE, id=ITEM))
+    now = "2026-11-27T00:00:00+00:00"
+    with store.transaction() as db:
+        for run_id, kind in (("scoped", "message"), ("daily", "daily")):
+            db.execute("INSERT INTO coach_runs(id,profile,kind,state,request,created_at,updated_at,thread_id) "
+                       "VALUES(?,?,?,'running',?,?,?,'global')",
+                       (run_id, "default", kind, json.dumps({"scope": {"company_id": "one"}}), now, now))
+
+    def call(tool, run, args):
+        return json.loads(main[tool](args, session_id="career-run:" + run, task_id=run))
+
+    assert call(READ_TOOL, "scoped", {"action": "companies"})["companies"] == [{"id": "one", "name": "テスト社"}]
+    assert call(READ_TOOL, "scoped", {"action": "list", "company_id": "two"}) == {"error": "company_data_scope_conflict"}
+    assert call(WRITE_TOOL, "scoped", dict(UPDATE, company_id="two", body="別の企業")) == {"error": "company_data_scope_conflict"}
+    assert call(WRITE_TOOL, "daily", dict(UPDATE, body="定期作業")) == {"error": "daily_scope"}
+    assert call(WRITE_TOOL, "scoped", dict(UPDATE, body="校正済み"))["version"] == 2
+    with store.transaction() as db:
+        db.execute("UPDATE coach_runs SET cancel_requested=1 WHERE id='scoped'")
+    assert call(WRITE_TOOL, "scoped", dict(UPDATE, expected_version=2, body="キャンセル済み")) == {"error": "run_inactive"}
+    assert hub.get("one", ITEM)["body"] == "校正済み"
+
+
+def test_native_coach_company_data_uses_authorized_profile_store(plugin_tools, store, monkeypatch, tmp_path):
+    from career_core import native_coach
+
+    home = tmp_path / "profile"
+    home.mkdir()
+    (home / "career-coach.json").write_text(json.dumps({"data_directory": str(store.directory)}), encoding="utf-8")
+    monkeypatch.setenv("CAREER_DATA_DIR", str(tmp_path / "other-store"))
+    monkeypatch.setattr(native_coach, "host_identity", lambda: (native_coach.PROFILE, home))
+    native_coach.NativeCoach(store)
+    hub = CompanyDataHub(store)
+    hub.create("one", dict(NOTE, id=ITEM))
+    main, _, _ = plugin_tools
+    args = dict(UPDATE, body="企業別相談で更新")
+    assert json.loads(main[WRITE_TOOL](args, session_id="chat")) == {"error": "coach_run_required"}
+
+    now = "2026-11-27T00:00:00+00:00"
+    with store.transaction() as db:
+        store.set_meta(db, "coach_native_profiles", {native_coach.PROFILE: {"home": str(home), "owner": "default"}})
+        db.execute("INSERT INTO coach_runs(id,profile,kind,state,request,created_at,updated_at,thread_id) "
+                   "VALUES('native','default','native','running',?,?,?,'global')",
+                   (json.dumps({"scope": {"company_id": "one"}}), now, now))
+        db.execute("INSERT INTO coach_native_turns VALUES('native',?,'chat','turn','owner',?)",
+                   (native_coach.PROFILE, time.time() + 60))
+    assert json.loads(main[WRITE_TOOL](args, session_id="chat", task_id="turn"))["version"] == 2
+    assert hub.get("one", ITEM)["body"] == args["body"]
+    assert not (tmp_path / "other-store").exists()
+
+
+@pytest.mark.parametrize("relative_path", [
+    "skills/company-data/SKILL.md",
+    "coach_skills/HERMES.md",
+    "coach_skills/draft-jp-entry-sheets/SKILL.md",
+    "coach_skills/review-jp-entry-sheets/SKILL.md",
+    "coach_skills/proofread-jp-entry-sheets/SKILL.md",
+])
+def test_es_skill_save_instructions(relative_path):
+    instructions = (Path(__file__).resolve().parents[1] / relative_path).read_text(encoding="utf-8")
+    assert WRITE_TOOL in instructions and 'category: "ES"' in instructions
+    assert READ_TOOL in instructions and "expected_version" in instructions
 
 
 def test_company_replies_hidden_from_home_and_history_kept(store):

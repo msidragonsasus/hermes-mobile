@@ -2,7 +2,7 @@
 import copy
 import time
 from .coach_skills import system_policy
-from .coach_tools import TOOLS
+from .coach_tools import RUNTIME_TOOLS
 from .store import CareerError, encoded, now
 from .coach_execution import PROVIDER, canonical_execution, runtime_credentials, wire_effort
 
@@ -106,8 +106,8 @@ def make_agent(session_id, prompt, *, execution, tools_enabled=True, on_tool=Non
             or agent.model != execution["model"] or agent.api_mode != resolved_mode):
         agent.close()
         raise CareerError("execution_mismatch", "接続設定が変わったため実行を中断しました。", 503)
-    expected = set(TOOLS if tool_names is None else tool_names) if tools_enabled else set()
-    # A host may collapse tools behind tool_search. This fixed six-tool surface does not
+    expected = set(RUNTIME_TOOLS if tool_names is None else tool_names) if tools_enabled else set()
+    # A host may collapse tools behind tool_search. This fixed tool surface does not
     # need discovery; resolve the real registered schemas, scoped to this agent only.
     from model_tools import get_tool_definitions
     agent.tools = get_tool_definitions(enabled_toolsets=[toolset] if tools_enabled else [],
@@ -245,7 +245,7 @@ class HermesCoachRuntime:
         prompt = system_policy() + "\n設問の相談ではanswer_contextの編集中本文を使う。known_career_contextの本人情報・企業別接続状況・保存済み案内を先に確認し、不足する詳細と続きだけcareer_contextで読む。対象設問だけの候補を保存し、本人に採用・確認を委ねる。\n現在の作業（データ）:\n" + encoded(bounded_preview(context, 55000))
         def on_tool(name, *args, **kwargs):
             # No arguments, prompt text, provider exception or credentials in progress events.
-            self.coach.progress(run["id"], "working", {"tool": name if name in TOOLS else "career"})
+            self.coach.progress(run["id"], "working", {"tool": name if name in RUNTIME_TOOLS else "career"})
         self.agent = self.factory("career-run:" + run["id"], prompt, on_tool=on_tool,
                                  execution=run["request"]["execution"],
                                  on_execution=lambda value: self.coach.progress(run["id"], "execution", value))

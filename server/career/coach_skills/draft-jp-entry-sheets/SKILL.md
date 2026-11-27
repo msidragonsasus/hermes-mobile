@@ -26,7 +26,8 @@ description: 日本の新卒採用向けESを、本人の箇条書き、会話�
 8. 本人が面接で普段の言葉へ戻せない過剰な美文、定型的な「〜力」、不自然な因果を避ける。
 9. 実行環境に補助スクリプトがあれば、このSkillの `scripts/count_chars.py` で文字数を検証する。実行不可なら計測方法と限界を明示する。
 10. 品質ゲートと他設問との重複・矛盾を確認する。
-11. 保存時は新しい`.jobhunt/documents/DOC-###-v###.md`を先にcreateし、成功後だけSHA-safeにstate pointerを更新する。state更新失敗時は本文を回答にも残し、旧版を有効維持し、orphanを報告して自動削除しない。Local v3互換時だけ従来scriptを使う。
+11. Hermes版は企業別のESを `career_company_data_read(action="companies")` で特定した企業のデータ置き場へ `career_company_data_write` の `category: "ES"` で保存する。新しい設問や別コピーは `create`、既存項目を修正する場合は `list` / `get` で該当項目と版を確認し、`expected_version` を指定して `update` する。タイトルとタグは設問を識別できるものにし、Markdown本文には設問・字数条件と実測値・回答本文を記す。企業が見つからない場合や特定できない場合は保存先を本人に確認し、作成した本文をチャットに提示する。`career_save` の文書保存はHERMES.mdに従う。
+12. 直接GitHubを使う互換経路では、新しい`.jobhunt/documents/DOC-###-v###.md`を先にcreateし、成功後だけSHA-safeにstate pointerを更新する。state更新失敗時は本文を回答にも残し、旧版を有効維持し、orphanを報告して自動削除しない。Local v3互換時だけ従来scriptを使う。
 
 ## 出力
 
