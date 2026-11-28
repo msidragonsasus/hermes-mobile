@@ -227,6 +227,8 @@ interface HermesApiService {
     suspend fun calendarMonth(
         @Query("profile") profile: String,
         @Query("month") month: String,
+        @Query("include_google") includeGoogle: Boolean = true,
+        @Query("sync_deadlines") syncDeadlines: Boolean = true,
     ): com.m57.hermescontrol.calendar.CalendarMonthResponse
 
     @POST("api/plugins/hermes_calendar/entries")
@@ -244,6 +246,95 @@ interface HermesApiService {
 
     @DELETE("api/plugins/hermes_calendar/entries/{id}")
     suspend fun deleteCalendarEntry(
+        @Query("profile") profile: String,
+        @Path("id") id: String,
+    ): com.m57.hermescontrol.calendar.CalendarDeleteResponse
+
+    @POST("api/plugins/hermes_calendar/entries/{id}/push-google")
+    suspend fun pushCalendarEntryToGoogle(
+        @Query("profile") profile: String,
+        @Path("id") id: String,
+        @Body request: com.m57.hermescontrol.calendar.CalendarPushGoogleRequest =
+            com.m57.hermescontrol.calendar.CalendarPushGoogleRequest(),
+    ): com.m57.hermescontrol.calendar.CalendarPushGoogleResponse
+
+    @GET("api/plugins/hermes_calendar/workplaces")
+    suspend fun calendarWorkplaces(
+        @Query("profile") profile: String,
+        @Query("include_archived") includeArchived: Boolean = false,
+    ): com.m57.hermescontrol.calendar.WorkplacesResponse
+
+    @POST("api/plugins/hermes_calendar/workplaces")
+    suspend fun createCalendarWorkplace(
+        @Query("profile") profile: String,
+        @Body request: com.m57.hermescontrol.calendar.WorkplaceRequest,
+    ): com.m57.hermescontrol.calendar.WorkplaceResponse
+
+    @PUT("api/plugins/hermes_calendar/workplaces/{id}")
+    suspend fun updateCalendarWorkplace(
+        @Query("profile") profile: String,
+        @Path("id") id: String,
+        @Body request: com.m57.hermescontrol.calendar.WorkplaceRequest,
+    ): com.m57.hermescontrol.calendar.WorkplaceResponse
+
+    @DELETE("api/plugins/hermes_calendar/workplaces/{id}")
+    suspend fun deleteCalendarWorkplace(
+        @Query("profile") profile: String,
+        @Path("id") id: String,
+    ): com.m57.hermescontrol.calendar.WorkplaceDeleteResponse
+
+    @GET("api/plugins/hermes_calendar/payroll")
+    suspend fun calendarPayroll(
+        @Query("profile") profile: String,
+        @Query("month") month: String,
+        @Query("year") year: String? = null,
+        @Query("mode") mode: String = "calendar",
+    ): com.m57.hermescontrol.calendar.PayrollResponse
+
+    @GET("api/plugins/hermes_calendar/settings")
+    suspend fun calendarSettings(
+        @Query("profile") profile: String,
+    ): com.m57.hermescontrol.calendar.CalendarSettingsResponse
+
+    @PUT("api/plugins/hermes_calendar/settings")
+    suspend fun updateCalendarSettings(
+        @Query("profile") profile: String,
+        @Body request: com.m57.hermescontrol.calendar.CalendarSettingsPatch,
+    ): com.m57.hermescontrol.calendar.CalendarSettingsResponse
+
+    @GET("api/plugins/hermes_calendar/google/calendars")
+    suspend fun calendarGoogleCalendars(
+        @Query("profile") profile: String,
+    ): com.m57.hermescontrol.calendar.GoogleCalendarsResponse
+
+    @POST("api/plugins/hermes_calendar/sync")
+    suspend fun syncCalendar(
+        @Query("profile") profile: String,
+        @Query("month") month: String? = null,
+        @Query("push_deadlines") pushDeadlines: Boolean = false,
+    ): com.m57.hermescontrol.calendar.CalendarSyncResponse
+
+    @GET("api/plugins/hermes_calendar/today-hub")
+    suspend fun calendarTodayHub(
+        @Query("profile") profile: String,
+        @Query("include_google") includeGoogle: Boolean = true,
+    ): com.m57.hermescontrol.calendar.TodayHubResponse
+
+    @POST("api/plugins/hermes_calendar/todos")
+    suspend fun addCalendarTodo(
+        @Query("profile") profile: String,
+        @Body request: com.m57.hermescontrol.calendar.TodoCreateRequest,
+    ): com.m57.hermescontrol.calendar.TodoResponse
+
+    @PATCH("api/plugins/hermes_calendar/todos/{id}")
+    suspend fun updateCalendarTodo(
+        @Query("profile") profile: String,
+        @Path("id") id: String,
+        @Body request: com.m57.hermescontrol.calendar.TodoPatchRequest,
+    ): com.m57.hermescontrol.calendar.TodoResponse
+
+    @DELETE("api/plugins/hermes_calendar/todos/{id}")
+    suspend fun deleteCalendarTodo(
         @Query("profile") profile: String,
         @Path("id") id: String,
     ): com.m57.hermescontrol.calendar.CalendarDeleteResponse

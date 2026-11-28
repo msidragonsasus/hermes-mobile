@@ -162,4 +162,142 @@ class CalendarModelsTest {
             )
         assertEquals("check-night", upcoming?.id)
     }
+
+    @Test
+    fun computesShiftPayPreviewWithNightOvertimeWeekendAndTransport() {
+        val wp =
+            Workplace(
+                id = "wp-1",
+                name = "コンビニ",
+                hourlyYen = 1200,
+                nightMultiplier = 1.25,
+                overtimeMultiplier = 1.25,
+                overtimeThresholdMinutes = 480,
+                weekendBonusYen = 100,
+                transportYen = 500,
+                defaultBreakMinutes = 60,
+                cutoffDay = 15,
+            )
+        // 2026-11-28 is Saturday. 14:00 -> 24:00 (next day 00:00) = 10h, 60m break -> 9h paid (540m).
+        // Day raw = 8h (14-22), night raw = 2h (22-24). Break 60m comes out of day -> paidNight = 120m.
+        // Overtime = 540 - 480 = 60m.
+        // Base = 540 * 1200 / 60 = 10800
+        // Night bonus = 120 * 1200 * 0.25 / 60 = 600
+        // Overtime bonus = 60 * 1200 * 0.25 / 60 = 300
+        // Weekend bonus = 540 * 100 / 60 = 900
+        // Wage = 12600, Transport = 500, Total = 13100.
+        val valid =
+            validateCalendarInput(
+                id = null,
+                kind = "shift",
+                title = "コンビニ",
+                startDate = "2026-11-28",
+                startTime = "14:00",
+                endDate = "2026-11-29",
+                endTime = "00:00",
+                breakText = "60",
+                hourlyYenText = "",
+                workplace = wp,
+            ) as EntryValidation.Valid
+
+        val pay = requireNotNull(valid.payPreview)
+        assertEquals(540, pay.paidMinutes)
+        assertEquals(120, pay.nightMinutes)
+        assertEquals(60, pay.overtimeMinutes)
+        assertEquals(10800, pay.baseYen)
+        assertEquals(600, pay.nightBonusYen)
+        assertEquals(300, pay.overtimeBonusYen)
+        assertEquals(900, pay.weekendBonusYen)
+        assertEquals(500, pay.transportYen)
+        assertEquals(12600, pay.wageOnlyYen)
+        assertEquals(13100, pay.totalYen)
+        assertEquals(13100, valid.estimatedYen)
+        assertEquals("wp-1", valid.request.workplaceId)
+    }
+
+    @Test
+    fun mergesDeviceCalendarWithoutDuplicatingHermesOrGoogleEntries() {
+        val server =
+            listOf(
+                nightShift,
+                CalendarEntry(
+                    id = "gcal:1",
+                    kind = "event",
+                    title = "ゼミ発表",
+                    start = "2026-11-28T13:00",
+                    end = "2026-11-28T14:30",
+                    source = "google",
+                    readonly = true,
+                ),
+            )
+        val device =
+            listOf(
+                // Duplicate via [hermes-id:check-night] marker
+                CalendarEntry(
+                    id = "dev:1",
+                    kind = "event",
+                    title = "[シフト] 移行テスト",
+                    start = "2026-11-30T22:00",
+                    end = "2026-12-01T05:00",
+                    source = "device",
+                    sourceRef = "hermes:check-night",
+                    readonly = true,
+                ),
+                // Duplicate of Google event by title + start
+                CalendarEntry(
+                    id = "dev:2",
+                    kind = "event",
+                    title = "ゼミ発表",
+                    start = "2026-11-28T13:00",
+                    end = "2026-11-28T14:30",
+                    source = "device",
+                    readonly = true,
+                ),
+                // Unique device-only event
+                CalendarEntry(
+                    id = "dev:3",
+                    kind = "event",
+                    title = "美容院",
+                    start = "2026-11-29T11:00",
+                    end = "2026-11-29T12:00",
+                    source = "device",
+                    readonly = true,
+                ),
+            )
+        val merged = mergeDeviceCalendarEntries(server, device)
+        assertEquals(3, merged.size)
+        assertEquals(listOf("gcal:1", "dev:3", "check-night"), merged.map { it.id })
+    }
+
+    @Test
+    fun validatesDeadlineKindAndFormatsLabel() {
+        val valid =
+            validateCalendarInput(
+                id = null,
+                kind = "deadline",
+                title = "ES提出",
+                startDate = "2026-11-29",
+                startTime = "23:00",
+                endDate = "2026-11-29",
+                endTime = "23:59",
+                breakText = "30",
+                hourlyYenText = "1200",
+                noteText = "マイページから提出",
+            ) as EntryValidation.Valid
+        assertEquals("deadline", valid.request.kind)
+        assertNull(valid.request.hourlyYen)
+        assertEquals("マイページから提出", valid.request.note)
+
+        val entry =
+            CalendarEntry(
+                id = "dl-1",
+                kind = "deadline",
+                title = "ES提出",
+                start = "2026-11-29T23:00",
+                end = "2026-11-29T23:59",
+                source = "career",
+            )
+        assertEquals("締切（終日）", formatTimeRangeForDate(entry, LocalDate.of(2026, 11, 29)))
+        assertEquals("就活締切", entry.sourceLabelJa())
+    }
 }

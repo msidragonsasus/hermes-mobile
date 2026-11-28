@@ -73,6 +73,7 @@ fun HomeScreen() {
     val chatScope = remember(auth, profile, epoch) { AuthManager.uiPreferenceScope() }
     val today = rememberTodayPlanState(scope, repository)
     val calendar = com.m57.hermescontrol.calendar.rememberHomeCalendarSource(scope, repository)
+    val todayHub = com.m57.hermescontrol.calendar.rememberTodayHubSource(scope, repository)
     val career = remember(scope, repository) { HomeCareerSource(scope, app, repository) }
     val rows by remember(scope) { repository.dao.observe(scope) }.collectAsState(emptyList())
     val reads by remember(scope) { repository.dao.reads(scope) }.collectAsState(emptyList())
@@ -113,6 +114,7 @@ fun HomeScreen() {
         today = today,
         loadCareer = career::load,
         loadCalendar = calendar::load,
+        loadTodayHub = todayHub::load,
         refreshWorker = worker::refreshAndAwait,
         onManualRefreshChanged = { isManualRefreshing = it },
         onPoll = { now = it },
@@ -157,6 +159,9 @@ fun HomeScreen() {
     val connectionSettings: () -> Unit = { NavigationController.navigateTo(SettingsConnection) }
     val openCalendar: () -> Unit = {
         NavigationController.navigateTo(com.m57.hermescontrol.calendar.CalendarScreenKey)
+    }
+    val openPayroll: () -> Unit = {
+        NavigationController.navigateTo(com.m57.hermescontrol.calendar.PayrollScreenKey)
     }
     HermesScaffold(
         title = { Text("ホーム") },
@@ -208,35 +213,36 @@ fun HomeScreen() {
             subagentCount = workState.subagents.size,
             onOpenWork = { NavigationController.navigateTo(WorkScreen) },
             today = { focusOccupied, timeline ->
-                TodayPlanPanel(
-                    state = today,
+                val routineOnly = timeline.filter { it.source == "Hermes の定期作業" }
+                com.m57.hermescontrol.calendar.TodayHubHomeBlock(
+                    hubSource = todayHub,
+                    todayPlan = today,
+                    calendarMonth = calendar.month,
+                    calendarFailure = calendar.failure,
+                    calendarVisible = calendarVisible,
                     now = now,
-                    blockedByAuth =
-                        epoch % 2L != 0L || linkState == LinkState.AUTH_REQUIRED ||
-                            today.failure in
-                            setOf(HomeFailure.AuthRequired, HomeFailure.NotGated, HomeFailure.ProfileUnavailable),
-                    failureCovered = notice?.coversToday == true,
-                    showFocus = !focusOccupied,
-                    offline = linkState == LinkState.OFFLINE,
-                    additionalTimeline = timeline,
-                    onConfigure = { showSettingsSheet = true },
-                    onReload = retry,
+                    routineTimeline = routineOnly,
+                    onOpenCalendar = openCalendar,
+                    onOpenPayroll = openPayroll,
+                    todayPlanFallback = {
+                        TodayPlanPanel(
+                            state = today,
+                            now = now,
+                            blockedByAuth =
+                                epoch % 2L != 0L || linkState == LinkState.AUTH_REQUIRED ||
+                                    today.failure in
+                                    setOf(HomeFailure.AuthRequired, HomeFailure.NotGated, HomeFailure.ProfileUnavailable),
+                            failureCovered = notice?.coversToday == true,
+                            showFocus = !focusOccupied && todayHub.hub == null,
+                            offline = linkState == LinkState.OFFLINE,
+                            additionalTimeline = if (todayHub.hub == null) timeline else emptyList(),
+                            onConfigure = { showSettingsSheet = true },
+                            onReload = retry,
+                        )
+                    },
                 )
             },
-            calendar =
-                if (calendarVisible) {
-                    { first ->
-                        com.m57.hermescontrol.calendar.HomeCalendarSection(
-                            month = calendar.month,
-                            failure = calendar.failure,
-                            today = now.atZone(ZoneId.of("Asia/Tokyo")).toLocalDate(),
-                            first = first,
-                            onOpenCalendar = openCalendar,
-                        )
-                    }
-                } else {
-                    null
-                },
+            calendar = null,
             threadTitles = career.threadTitles,
         )
     }

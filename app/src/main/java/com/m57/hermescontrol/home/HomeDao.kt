@@ -100,6 +100,16 @@ interface HomeDao {
     }
 
     @Transaction
+    suspend fun cacheTodayHub(
+        scope: String,
+        metadata: String,
+    ) {
+        saveProvider(
+            (provider(scope, "hermes_today_hub") ?: HomeProviderRow(scope, "hermes_today_hub")).copy(metadata = metadata),
+        )
+    }
+
+    @Transaction
     suspend fun setEnabled(
         scope: String,
         provider: String,

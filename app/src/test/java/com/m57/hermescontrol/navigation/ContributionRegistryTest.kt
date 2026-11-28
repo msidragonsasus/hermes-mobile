@@ -106,7 +106,7 @@ class ContributionRegistryTest {
             specialized.map { it.keyType },
         )
         assertEquals(49, legacy.size)
-        assertEquals(81, ScreenRegistry.contributions.destinations.size)
+        assertEquals(82, ScreenRegistry.contributions.destinations.size)
         val botScreen = ScreenRegistry.contributions.forRoute("shell/agent/bot-screen")
         assertEquals(com.m57.hermescontrol.BotScreenKey::class, botScreen?.keyType)
         assertEquals(NavigationRole.DRILL_DOWN, botScreen?.role)
@@ -121,6 +121,10 @@ class ContributionRegistryTest {
         assertEquals(
             com.m57.hermescontrol.calendar.CalendarScreenKey::class,
             ScreenRegistry.contributions.forRoute("calendar/home")?.keyType,
+        )
+        assertEquals(
+            com.m57.hermescontrol.calendar.PayrollScreenKey::class,
+            ScreenRegistry.contributions.forRoute("payroll/home")?.keyType,
         )
         assertEquals(
             com.m57.hermescontrol.miniapp.workbench.CareerMyPageWorkbenchKey::class,

@@ -104,6 +104,7 @@ internal fun HomeRefreshEffect(
     today: TodayPlanState,
     loadCareer: suspend (Boolean) -> Unit,
     loadCalendar: suspend (Boolean) -> Unit = {},
+    loadTodayHub: suspend (Boolean) -> Unit = {},
     refreshWorker: suspend () -> Unit,
     onManualRefreshChanged: (Boolean) -> Unit,
     onPoll: (Instant) -> Unit,
@@ -133,6 +134,7 @@ internal fun HomeRefreshEffect(
                         launch { today.load(userInitiated = manual) }
                         launch { loadCareer(reloadKey.careerVisible) }
                         launch { loadCalendar(reloadKey.calendarVisible) }
+                        launch { loadTodayHub(true) }
                         launch { refreshWorker() }
                     }
                 } finally {

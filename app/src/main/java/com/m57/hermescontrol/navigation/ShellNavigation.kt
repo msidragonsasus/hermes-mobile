@@ -121,6 +121,7 @@ internal object ShellResume {
                     CareerScreenKey,
                     PcPowerScreenKey,
                     com.m57.hermescontrol.calendar.CalendarScreenKey,
+                    com.m57.hermescontrol.calendar.PayrollScreenKey,
                     AdvancedScreen,
                 ) +
                 ScreenRegistry.ALL_SCREENS.map { it.key }

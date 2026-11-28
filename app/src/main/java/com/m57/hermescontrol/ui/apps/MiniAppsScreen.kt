@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Work
+import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.WorkOutline
@@ -112,6 +113,16 @@ fun MiniAppsScreen(showExamples: Boolean = false) {
                     ) {
                         com.m57.hermescontrol.NavigationController
                             .navigateTo(com.m57.hermescontrol.terminal.TerminalScreenKey)
+                    }
+                }
+                item(key = "payroll") {
+                    AppLauncherIcon(
+                        label = "シフト・給与",
+                        icon = Icons.Outlined.Payments,
+                        tag = "payroll",
+                    ) {
+                        com.m57.hermescontrol.NavigationController
+                            .navigateTo(com.m57.hermescontrol.calendar.PayrollScreenKey)
                     }
                 }
             }
