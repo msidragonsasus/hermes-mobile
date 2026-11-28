@@ -1,0 +1,8 @@
+name: hermes_calendar
+version: 0.1.0
+description: Hermes専用の個人予定と勤務シフトをSQLiteへ保存し、月間カレンダーと概算給与を提供
+provides_tools:
+  - calendar_month
+  - calendar_add
+  - calendar_edit
+  - calendar_delete
