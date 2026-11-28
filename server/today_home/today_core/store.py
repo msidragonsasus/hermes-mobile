@@ -180,9 +180,10 @@ class PlanStore:
             # A different account must never inherit the previous account's plan.
             changed = {s for s, key in (("gmail", "email"), ("manaba", "manaba_url")) if previous.get(key) != value[key]}
             if previous.get("manaba_url") and "manaba" in changed:
-                session = self.root / "manaba-session.json"
-                if not session.is_symlink() and session.is_file():
-                    session.unlink()
+                for name in ("manaba-session.json", "manaba-credentials.sealed"):
+                    target = self.root / name
+                    if not target.is_symlink() and target.is_file():
+                        target.unlink()
             for task in db.execute("SELECT id,payload FROM tasks").fetchall():
                 if json.loads(task["payload"])["source"] in changed:
                     db.execute("DELETE FROM task_preferences WHERE task_id=?", (task["id"],))
@@ -560,7 +561,14 @@ class PlanStore:
             url = values.get("settings", {}).get("manaba_url", "")
             coverage = next((item for item in values.get("coverage", []) if item["id"] == "manaba"), {})
             path = self.root / "manaba-session.json"
+            cred_path = self.root / "manaba-credentials.sealed"
+            credentials_saved = (
+                not cred_path.is_symlink()
+                and cred_path.is_file()
+                and (os.name == "nt" or not (cred_path.stat().st_mode & 0o077))
+            )
             return dict(configured=bool(url), manaba_url=url, session_saved=not path.is_symlink() and path.is_file(),
+                        credentials_saved=credentials_saved,
                         coverage_state=coverage.get("state", "not_checked" if url else "not_configured"),
                         checked_at=coverage.get("checked_at", ""))
 

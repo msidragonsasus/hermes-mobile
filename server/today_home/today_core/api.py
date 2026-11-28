@@ -10,6 +10,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from . import sources
+from .credentials import ManabaCredentialStore
 
 from .runtime import synthesize
 from .store import PlanError, PlanStore
@@ -89,6 +90,12 @@ class ManabaSession(BaseModel):
     cookies: list[ManabaCookie] = Field(min_length=1, max_length=100)
 
 
+class ManabaCredentials(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    login_id: str = Field(min_length=1, max_length=500)
+    password: str = Field(min_length=1, max_length=2000)
+
+
 def save_manaba_session(store, payload, verifier):
     url = store.settings()["manaba_url"]
     if not url:
@@ -123,6 +130,8 @@ def save_manaba_session(store, payload, verifier):
             count = verifier(path, url)
             if type(count) is not int or count < 0:
                 raise ValueError()
+        except PlanError:
+            raise
         except Exception:
             raise PlanError("manaba_login_not_confirmed", 422) from None
         store.update_manaba_session(path, url)
@@ -131,7 +140,49 @@ def save_manaba_session(store, payload, verifier):
         path.unlink(missing_ok=True)
 
 
-def create_router(resolver=resolve_home, model=synthesize, launch=None, manaba_verifier=sources.verify_manaba_session):
+def save_manaba_credentials(store, home, payload, auto_login):
+    url = store.settings()["manaba_url"]
+    if not url:
+        raise PlanError("setup_required", 409)
+    try:
+        body = ManabaCredentials.model_validate(payload)
+        login_id = body.login_id.strip()
+        if not login_id:
+            raise ValueError()
+    except (ValidationError, ValueError):
+        raise PlanError("invalid_manaba_credentials") from None
+
+    temp_path, count = auto_login(url, login_id, body.password, store.root)
+    try:
+        ManabaCredentialStore(home).write(url, login_id, body.password)
+        store.update_manaba_session(temp_path, url)
+        return dict(ok=True, session_saved=True, credentials_saved=True, assignment_count=count)
+    finally:
+        Path(temp_path).unlink(missing_ok=True)
+
+
+def login_manaba_saved(store, home, auto_login):
+    url = store.settings()["manaba_url"]
+    if not url:
+        raise PlanError("setup_required", 409)
+    saved = ManabaCredentialStore(home).read()
+    if saved.get("manaba_url") != url:
+        raise PlanError("setup_changed", 409)
+    temp_path, count = auto_login(url, saved["login_id"], saved["password"], store.root)
+    try:
+        store.update_manaba_session(temp_path, url)
+        return dict(ok=True, session_saved=True, credentials_saved=True, assignment_count=count)
+    finally:
+        Path(temp_path).unlink(missing_ok=True)
+
+
+def create_router(
+    resolver=resolve_home,
+    model=synthesize,
+    launch=None,
+    manaba_verifier=sources.verify_manaba_session,
+    manaba_auto_login=sources.login_manaba_with_credentials,
+):
     router = APIRouter(dependencies=[Depends(require_session)])
 
     def invoke(profile, action):
@@ -190,6 +241,22 @@ def create_router(resolver=resolve_home, model=synthesize, launch=None, manaba_v
         def remove(store, home, name):
             store.update_manaba_session()
             return dict(ok=True, session_saved=False)
+        return invoke(profile, remove)
+
+    @router.post("/manaba/credentials")
+    def save_credentials(body: object = Body(...), profile: str | None = None):
+        # Validate inside invoke to keep password values out of validation diagnostics.
+        return invoke(profile, lambda store, home, name: save_manaba_credentials(store, home, body, manaba_auto_login))
+
+    @router.post("/manaba/login")
+    def auto_login(profile: str | None = None):
+        return invoke(profile, lambda store, home, name: login_manaba_saved(store, home, manaba_auto_login))
+
+    @router.delete("/manaba/credentials")
+    def delete_credentials(profile: str | None = None):
+        def remove(store, home, name):
+            ManabaCredentialStore(home).delete()
+            return dict(ok=True, credentials_saved=False)
         return invoke(profile, remove)
 
     @router.put("/tasks/{identity}/interest")
