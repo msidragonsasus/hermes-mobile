@@ -381,12 +381,15 @@ internal class CalendarController(
 
 internal class PayrollController(
     private val scope: String,
+    private val repository: HomeRepository? = null,
 ) {
     private val profile = AppScope.PROFILE
     private val api get() = ApiClient.hermesApi
     private val mutex = Mutex()
 
     var activeMonth by mutableStateOf(YearMonth.from(currentJstDate()))
+        private set
+    var selectedDate by mutableStateOf(currentJstDate())
         private set
     var mode by mutableStateOf("calendar")
         private set
@@ -401,21 +404,67 @@ internal class PayrollController(
     var failure by mutableStateOf<HomeFailure?>(null)
         private set
 
+    val calendarShifts: List<CalendarEntry>
+        get() = payroll?.calendarShifts.orEmpty()
+
     private fun current(epoch: Long) =
         epoch % 2L == 0L && epoch == AuthManager.connectionEpoch.value && scope == AppScope.connectionKey()
 
+    fun selectDate(date: LocalDate) {
+        selectedDate = date
+        val targetMonth = YearMonth.from(date)
+        if (targetMonth != activeMonth) {
+            activeMonth = targetMonth
+        }
+    }
+
     fun shiftMonth(deltaMonths: Long) {
-        activeMonth = activeMonth.plusMonths(deltaMonths)
+        val next = activeMonth.plusMonths(deltaMonths)
+        activeMonth = next
+        val today = currentJstDate()
+        selectedDate =
+            if (YearMonth.from(today) == next) {
+                today
+            } else {
+                next.atDay(selectedDate.dayOfMonth.coerceAtMost(next.lengthOfMonth()))
+            }
     }
 
     fun jumpToToday() {
-        activeMonth = YearMonth.from(currentJstDate())
+        val today = currentJstDate()
+        activeMonth = YearMonth.from(today)
+        selectedDate = today
     }
 
     fun selectMode(newMode: String) {
         if (newMode == "calendar" || newMode == "cutoff") {
             mode = newMode
         }
+    }
+
+    private suspend fun reloadPayrollLocked(): PayrollResponse {
+        val res =
+            api.calendarPayroll(
+                profile = profile,
+                month = activeMonth.toApiMonth(),
+                year = activeMonth.year.toString(),
+                mode = mode,
+            )
+        payroll = res
+        failure = null
+        return res
+    }
+
+    private suspend fun syncHomeCacheForCurrentMonth(startMonth: String? = null, endMonth: String? = null) {
+        val repo = repository ?: return
+        val currentMonthKey = YearMonth.from(currentJstDate()).toApiMonth()
+        if (startMonth != null && endMonth != null && startMonth != currentMonthKey && endMonth != currentMonthKey) {
+            return
+        }
+        runCatching { api.calendarMonth(profile, currentMonthKey) }
+            .onSuccess { res ->
+                runCatching { repo.dao.cacheCalendar(scope, repo.json.encodeToString(res)) }
+            }
     }
 
     suspend fun load(userInitiated: Boolean = false): HomeFailure? {
@@ -433,16 +482,7 @@ internal class PayrollController(
                 loading = true
             }
             try {
-                val res =
-                    api.calendarPayroll(
-                        profile = profile,
-                        month = activeMonth.toApiMonth(),
-                        year = activeMonth.year.toString(),
-                        mode = mode,
-                    )
-                if (!current(epoch)) return@withLock HomeFailure.Generic
-                payroll = res
-                failure = null
+                reloadPayrollLocked()
                 null
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -452,6 +492,64 @@ internal class PayrollController(
             } finally {
                 loading = false
                 refreshing = false
+            }
+        }
+    }
+
+    suspend fun saveEntry(
+        existingId: String?,
+        request: CalendarEntryRequest,
+    ): Result<CalendarEntry> {
+        val epoch = AuthManager.connectionEpoch.value
+        if (!current(epoch) || !AuthManager.isGatedMode()) {
+            return Result.failure(IllegalStateException("保存できません"))
+        }
+        return mutex.withLock {
+            if (!current(epoch)) return@withLock Result.failure(IllegalStateException("接続状態が変更されました"))
+            saving = true
+            try {
+                val response =
+                    if (existingId == null) {
+                        val id = request.id ?: "mob-${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                        api.addCalendarEntry(profile, request.copy(id = id))
+                    } else {
+                        api.editCalendarEntry(profile, existingId, request.copy(id = null))
+                    }
+                val saved = response.entry
+                if (current(epoch)) {
+                    runCatching { reloadPayrollLocked() }
+                    syncHomeCacheForCurrentMonth(saved.start.take(7), saved.end.take(7))
+                }
+                Result.success(saved)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                Result.failure(error)
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    suspend fun deleteEntry(entry: CalendarEntry): Result<Unit> {
+        val epoch = AuthManager.connectionEpoch.value
+        if (!current(epoch) || !AuthManager.isGatedMode()) {
+            return Result.failure(IllegalStateException("削除できません"))
+        }
+        return mutex.withLock {
+            if (!current(epoch)) return@withLock Result.failure(IllegalStateException("接続状態が変更されました"))
+            saving = true
+            try {
+                api.deleteCalendarEntry(profile, entry.id)
+                if (current(epoch)) {
+                    runCatching { reloadPayrollLocked() }
+                    syncHomeCacheForCurrentMonth(entry.start.take(7), entry.end.take(7))
+                }
+                Result.success(Unit)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                Result.failure(error)
+            } finally {
+                saving = false
             }
         }
     }
@@ -474,14 +572,8 @@ internal class PayrollController(
                         api.updateCalendarWorkplace(profile, existingId, request).workplace
                     }
                 if (current(epoch)) {
-                    runCatching {
-                        api.calendarPayroll(
-                            profile = profile,
-                            month = activeMonth.toApiMonth(),
-                            year = activeMonth.year.toString(),
-                            mode = mode,
-                        )
-                    }.onSuccess { payroll = it }
+                    runCatching { reloadPayrollLocked() }
+                    syncHomeCacheForCurrentMonth()
                 }
                 Result.success(saved)
             } catch (error: Exception) {
@@ -503,14 +595,8 @@ internal class PayrollController(
             try {
                 api.deleteCalendarWorkplace(profile, id)
                 if (current(epoch)) {
-                    runCatching {
-                        api.calendarPayroll(
-                            profile = profile,
-                            month = activeMonth.toApiMonth(),
-                            year = activeMonth.year.toString(),
-                            mode = mode,
-                        )
-                    }.onSuccess { payroll = it }
+                    runCatching { reloadPayrollLocked() }
+                    syncHomeCacheForCurrentMonth()
                 }
                 Result.success(Unit)
             } catch (error: Exception) {
@@ -532,14 +618,7 @@ internal class PayrollController(
             try {
                 api.updateCalendarSettings(profile, CalendarSettingsPatch(annualIncomeCapYen = capYen))
                 if (current(epoch)) {
-                    runCatching {
-                        api.calendarPayroll(
-                            profile = profile,
-                            month = activeMonth.toApiMonth(),
-                            year = activeMonth.year.toString(),
-                            mode = mode,
-                        )
-                    }.onSuccess { payroll = it }
+                    runCatching { reloadPayrollLocked() }
                 }
                 Result.success(Unit)
             } catch (error: Exception) {

@@ -7,20 +7,44 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import java.text.NumberFormat
+import java.time.DayOfWeek
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.round
 
 internal val CALENDAR_ZONE: ZoneId = ZoneId.of("Asia/Tokyo")
 private val TIMESTAMP_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm")
 private val MONTH_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM")
+
+@Serializable
+data class ShiftAdjustment(
+    val label: String,
+    @SerialName("amount_yen") val amountYen: Int,
+)
+
+data class WorkplaceColorOption(
+    val key: String,
+    val label: String,
+)
+
+internal val WORKPLACE_COLOR_OPTIONS: List<WorkplaceColorOption> =
+    listOf(
+        WorkplaceColorOption("primary", "標準"),
+        WorkplaceColorOption("info", "ブルー"),
+        WorkplaceColorOption("success", "グリーン"),
+        WorkplaceColorOption("warning", "アンバー"),
+        WorkplaceColorOption("error", "コーラル"),
+        WorkplaceColorOption("tertiary", "パープル"),
+        WorkplaceColorOption("secondary", "スレート"),
+        WorkplaceColorOption("neutral", "グレー"),
+    )
 
 @Serializable
 data class CalendarEntry(
@@ -56,6 +80,21 @@ data class CalendarEntry(
     @SerialName("all_day") val allDay: Boolean = false,
     val readonly: Boolean = false,
     @SerialName("hourly_yen_is_override") val hourlyYenIsOverride: Boolean = false,
+    @SerialName("is_one_off") val isOneOff: Boolean = false,
+    @SerialName("pay_type") val payType: String = "hourly",
+    @SerialName("daily_yen") val dailyYen: Int? = null,
+    @SerialName("daily_yen_is_override") val dailyYenIsOverride: Boolean = false,
+    @SerialName("payday_date") val paydayDate: String? = null,
+    @SerialName("color_key") val colorKey: String? = null,
+    @SerialName("night_bonus_mode") val nightBonusMode: String? = null,
+    @SerialName("night_bonus_yen_rate") val nightBonusYenRate: Int? = null,
+    @SerialName("night_start_minute") val nightStartMinute: Int? = null,
+    @SerialName("night_end_minute") val nightEndMinute: Int? = null,
+    @SerialName("overtime_bonus_mode") val overtimeBonusMode: String? = null,
+    @SerialName("overtime_bonus_yen_rate") val overtimeBonusYenRate: Int? = null,
+    @SerialName("overtime_threshold_minutes") val overtimeThresholdMinutes: Int? = null,
+    val adjustments: List<ShiftAdjustment> = emptyList(),
+    @SerialName("adjustments_yen") val adjustmentsYen: Int = 0,
 ) {
     val isShift: Boolean get() = kind == "shift"
     val isDeadline: Boolean get() = kind == "deadline"
@@ -194,6 +233,19 @@ data class CalendarEntryRequest(
     val note: String? = null,
     val completed: Boolean = false,
     @SerialName("push_to_google") val pushToGoogle: Boolean? = null,
+    @SerialName("is_one_off") val isOneOff: Boolean = false,
+    @SerialName("pay_type") val payType: String? = null,
+    @SerialName("daily_yen") val dailyYen: Int? = null,
+    @SerialName("payday_date") val paydayDate: String? = null,
+    @SerialName("color_key") val colorKey: String? = null,
+    @SerialName("night_bonus_mode") val nightBonusMode: String? = null,
+    @SerialName("night_bonus_yen") val nightBonusYen: Int? = null,
+    @SerialName("night_start_minute") val nightStartMinute: Int? = null,
+    @SerialName("night_end_minute") val nightEndMinute: Int? = null,
+    @SerialName("overtime_bonus_mode") val overtimeBonusMode: String? = null,
+    @SerialName("overtime_bonus_yen") val overtimeBonusYen: Int? = null,
+    @SerialName("overtime_threshold_minutes") val overtimeThresholdMinutes: Int? = null,
+    val adjustments: List<ShiftAdjustment>? = null,
 )
 
 @Serializable
@@ -213,12 +265,29 @@ data class CalendarDeleteResponse(
 @Serializable
 data class WageRateEntry(
     @SerialName("effective_from") val effectiveFrom: String,
-    @SerialName("hourly_yen") val hourlyYen: Int,
+    @SerialName("hourly_yen") val hourlyYen: Int = 0,
     @SerialName("night_multiplier") val nightMultiplier: Double? = null,
     @SerialName("overtime_multiplier") val overtimeMultiplier: Double? = null,
     @SerialName("weekend_bonus_yen") val weekendBonusYen: Int? = null,
     @SerialName("transport_yen") val transportYen: Int? = null,
     val note: String = "",
+    @SerialName("pay_type") val payType: String? = null,
+    @SerialName("daily_yen") val dailyYen: Int? = null,
+    @SerialName("transport_mode") val transportMode: String? = null,
+    @SerialName("transport_monthly_cap_yen") val transportMonthlyCapYen: Int? = null,
+    @SerialName("overtime_threshold_minutes") val overtimeThresholdMinutes: Int? = null,
+    @SerialName("overtime_bonus_mode") val overtimeBonusMode: String? = null,
+    @SerialName("overtime_bonus_yen") val overtimeBonusYen: Int? = null,
+    @SerialName("night_start_minute") val nightStartMinute: Int? = null,
+    @SerialName("night_end_minute") val nightEndMinute: Int? = null,
+    @SerialName("night_bonus_mode") val nightBonusMode: String? = null,
+    @SerialName("night_bonus_yen") val nightBonusYen: Int? = null,
+    @SerialName("holiday_days") val holidayDays: List<Int>? = null,
+    @SerialName("holiday_include_jp_holidays") val holidayIncludeJpHolidays: Boolean? = null,
+    @SerialName("holiday_night_enabled") val holidayNightEnabled: Boolean? = null,
+    @SerialName("holiday_night_bonus_mode") val holidayNightBonusMode: String? = null,
+    @SerialName("holiday_night_multiplier") val holidayNightMultiplier: Double? = null,
+    @SerialName("holiday_night_bonus_yen") val holidayNightBonusYen: Int? = null,
 )
 
 @Serializable
@@ -234,22 +303,59 @@ data class ResolvedWorkplaceRate(
     val weekendBonusYen: Int,
     val transportYen: Int,
     val effectiveFrom: String?,
+    val payType: String = "hourly",
+    val dailyYen: Int? = null,
+    val transportMode: String = "daily",
+    val transportMonthlyCapYen: Int? = null,
+    val overtimeThresholdMinutes: Int = 480,
+    val overtimeBonusMode: String = "percent",
+    val overtimeBonusYen: Int = 0,
+    val nightStartMinute: Int = 1320,
+    val nightEndMinute: Int = 300,
+    val nightBonusMode: String = "percent",
+    val nightBonusYen: Int = 0,
+    val holidayDays: List<Int> = listOf(5, 6),
+    val holidayIncludeJpHolidays: Boolean = false,
+    val holidayNightEnabled: Boolean = false,
+    val holidayNightBonusMode: String = "percent",
+    val holidayNightMultiplier: Double? = null,
+    val holidayNightBonusYen: Int? = null,
 )
 
 fun Workplace.effectiveRateForDate(dateIso: String): ResolvedWorkplaceRate {
     val day = dateIso.take(10)
-    val match = wageRates.map { rate ->
-        val start = if (rate.effectiveFrom.length == 7) rate.effectiveFrom + "-01" else rate.effectiveFrom
-        start to rate
-    }.filter { it.first <= day }.maxByOrNull { it.first }
+    val match =
+        wageRates
+            .map { rate ->
+                val start = if (rate.effectiveFrom.length == 7) rate.effectiveFrom + "-01" else rate.effectiveFrom
+                start to rate
+            }.filter { it.first <= day }
+            .maxByOrNull { it.first }
     val tier = match?.second
     return ResolvedWorkplaceRate(
-        tier?.hourlyYen ?: hourlyYen,
-        tier?.nightMultiplier ?: nightMultiplier,
-        tier?.overtimeMultiplier ?: overtimeMultiplier,
-        tier?.weekendBonusYen ?: weekendBonusYen,
-        tier?.transportYen ?: transportYen,
-        match?.first,
+        hourlyYen = tier?.hourlyYen ?: hourlyYen,
+        nightMultiplier = tier?.nightMultiplier ?: nightMultiplier,
+        overtimeMultiplier = tier?.overtimeMultiplier ?: overtimeMultiplier,
+        weekendBonusYen = tier?.weekendBonusYen ?: weekendBonusYen,
+        transportYen = tier?.transportYen ?: transportYen,
+        effectiveFrom = match?.first,
+        payType = tier?.payType ?: payType,
+        dailyYen = tier?.dailyYen ?: dailyYen,
+        transportMode = tier?.transportMode ?: transportMode,
+        transportMonthlyCapYen = tier?.transportMonthlyCapYen ?: transportMonthlyCapYen,
+        overtimeThresholdMinutes = tier?.overtimeThresholdMinutes ?: overtimeThresholdMinutes,
+        overtimeBonusMode = tier?.overtimeBonusMode ?: overtimeBonusMode,
+        overtimeBonusYen = tier?.overtimeBonusYen ?: overtimeBonusYen,
+        nightStartMinute = tier?.nightStartMinute ?: nightStartMinute,
+        nightEndMinute = tier?.nightEndMinute ?: nightEndMinute,
+        nightBonusMode = tier?.nightBonusMode ?: nightBonusMode,
+        nightBonusYen = tier?.nightBonusYen ?: nightBonusYen,
+        holidayDays = tier?.holidayDays ?: holidayDays,
+        holidayIncludeJpHolidays = tier?.holidayIncludeJpHolidays ?: holidayIncludeJpHolidays,
+        holidayNightEnabled = tier?.holidayNightEnabled ?: holidayNightEnabled,
+        holidayNightBonusMode = tier?.holidayNightBonusMode ?: holidayNightBonusMode,
+        holidayNightMultiplier = tier?.holidayNightMultiplier ?: holidayNightMultiplier,
+        holidayNightBonusYen = tier?.holidayNightBonusYen ?: holidayNightBonusYen,
     )
 }
 
@@ -267,7 +373,7 @@ fun formatOvertimeThresholdJa(minutes: Int): String = "${formatDurationJa(minute
 data class Workplace(
     val id: String,
     val name: String,
-    @SerialName("hourly_yen") val hourlyYen: Int,
+    @SerialName("hourly_yen") val hourlyYen: Int = 0,
     @SerialName("night_multiplier") val nightMultiplier: Double = 1.25,
     @SerialName("overtime_multiplier") val overtimeMultiplier: Double = 1.25,
     @SerialName("overtime_threshold_minutes") val overtimeThresholdMinutes: Int = 480,
@@ -280,6 +386,27 @@ data class Workplace(
     @SerialName("wage_rates") val wageRates: List<WageRateEntry> = emptyList(),
     @SerialName("break_rules") val breakRules: List<BreakRule> = emptyList(),
     @SerialName("current_hourly_yen") val currentHourlyYen: Int? = null,
+    @SerialName("pay_type") val payType: String = "hourly",
+    @SerialName("daily_yen") val dailyYen: Int? = null,
+    @SerialName("transport_mode") val transportMode: String = "daily",
+    @SerialName("transport_monthly_cap_yen") val transportMonthlyCapYen: Int? = null,
+    @SerialName("payday_month_offset") val paydayMonthOffset: Int = 1,
+    @SerialName("payday_day") val paydayDay: Int = 0,
+    @SerialName("payday_holiday_shift") val paydayHolidayShift: String = "none",
+    @SerialName("holiday_days") val holidayDays: List<Int> = listOf(5, 6),
+    @SerialName("holiday_include_jp_holidays") val holidayIncludeJpHolidays: Boolean = false,
+    @SerialName("night_start_minute") val nightStartMinute: Int = 1320,
+    @SerialName("night_end_minute") val nightEndMinute: Int = 300,
+    @SerialName("night_bonus_mode") val nightBonusMode: String = "percent",
+    @SerialName("night_bonus_yen") val nightBonusYen: Int = 0,
+    @SerialName("holiday_night_enabled") val holidayNightEnabled: Boolean = false,
+    @SerialName("holiday_night_bonus_mode") val holidayNightBonusMode: String = "percent",
+    @SerialName("holiday_night_multiplier") val holidayNightMultiplier: Double? = null,
+    @SerialName("holiday_night_bonus_yen") val holidayNightBonusYen: Int? = null,
+    @SerialName("overtime_bonus_mode") val overtimeBonusMode: String = "percent",
+    @SerialName("overtime_bonus_yen") val overtimeBonusYen: Int = 0,
+    @SerialName("current_pay_type") val currentPayType: String = "hourly",
+    @SerialName("current_daily_yen") val currentDailyYen: Int? = null,
 )
 
 // Distinguishes older callers omitting rules from an editor intentionally clearing a list.
@@ -290,7 +417,7 @@ private val omittedWorkplaceRules: List<Nothing> = java.util.Collections.unmodif
 data class WorkplaceRequest(
     val id: String? = null,
     val name: String,
-    @SerialName("hourly_yen") val hourlyYen: Int,
+    @SerialName("hourly_yen") val hourlyYen: Int = 0,
     @SerialName("night_multiplier") val nightMultiplier: Double = 1.25,
     @SerialName("overtime_multiplier") val overtimeMultiplier: Double = 1.25,
     @SerialName("overtime_threshold_minutes") val overtimeThresholdMinutes: Int = 480,
@@ -302,6 +429,25 @@ data class WorkplaceRequest(
     val archived: Boolean = false,
     @kotlinx.serialization.EncodeDefault @SerialName("wage_rates") val wageRates: List<WageRateEntry> = omittedWorkplaceRules,
     @kotlinx.serialization.EncodeDefault @SerialName("break_rules") val breakRules: List<BreakRule> = omittedWorkplaceRules,
+    @SerialName("pay_type") val payType: String = "hourly",
+    @SerialName("daily_yen") val dailyYen: Int? = null,
+    @SerialName("transport_mode") val transportMode: String = "daily",
+    @SerialName("transport_monthly_cap_yen") val transportMonthlyCapYen: Int? = null,
+    @SerialName("payday_month_offset") val paydayMonthOffset: Int = 1,
+    @SerialName("payday_day") val paydayDay: Int = 0,
+    @SerialName("payday_holiday_shift") val paydayHolidayShift: String = "none",
+    @SerialName("holiday_days") val holidayDays: List<Int> = listOf(5, 6),
+    @SerialName("holiday_include_jp_holidays") val holidayIncludeJpHolidays: Boolean = false,
+    @SerialName("night_start_minute") val nightStartMinute: Int = 1320,
+    @SerialName("night_end_minute") val nightEndMinute: Int = 300,
+    @SerialName("night_bonus_mode") val nightBonusMode: String = "percent",
+    @SerialName("night_bonus_yen") val nightBonusYen: Int = 0,
+    @SerialName("holiday_night_enabled") val holidayNightEnabled: Boolean = false,
+    @SerialName("holiday_night_bonus_mode") val holidayNightBonusMode: String = "percent",
+    @SerialName("holiday_night_multiplier") val holidayNightMultiplier: Double? = null,
+    @SerialName("holiday_night_bonus_yen") val holidayNightBonusYen: Int? = null,
+    @SerialName("overtime_bonus_mode") val overtimeBonusMode: String = "percent",
+    @SerialName("overtime_bonus_yen") val overtimeBonusYen: Int = 0,
 ) {
     internal fun wirePayload(json: Json): JsonObject {
         val fields = json.encodeToJsonElement(this).jsonObject.toMutableMap()
@@ -335,6 +481,7 @@ data class PayrollTotals(
     @SerialName("night_minutes") val nightMinutes: Int = 0,
     @SerialName("overtime_minutes") val overtimeMinutes: Int = 0,
     @SerialName("wage_yen") val wageYen: Int = 0,
+    @SerialName("adjustments_yen") val adjustmentsYen: Int = 0,
     @SerialName("transport_yen") val transportYen: Int = 0,
     @SerialName("total_yen") val totalYen: Int = 0,
 )
@@ -346,6 +493,11 @@ data class WorkplacePayrollBreakdown(
     @SerialName("cutoff_day") val cutoffDay: Int = 0,
     @SerialName("period_start") val periodStart: String = "",
     @SerialName("period_end") val periodEnd: String = "",
+    @SerialName("payday_date") val paydayDate: String? = null,
+    @SerialName("color_key") val colorKey: String? = null,
+    @SerialName("is_one_off") val isOneOff: Boolean = false,
+    @SerialName("transport_mode") val transportMode: String = "daily",
+    @SerialName("transport_capped") val transportCapped: Boolean = false,
     @SerialName("shift_count") val shiftCount: Int = 0,
     @SerialName("paid_minutes") val paidMinutes: Int = 0,
     @SerialName("night_minutes") val nightMinutes: Int = 0,
@@ -354,6 +506,7 @@ data class WorkplacePayrollBreakdown(
     @SerialName("night_bonus_yen") val nightBonusYen: Int = 0,
     @SerialName("overtime_bonus_yen") val overtimeBonusYen: Int = 0,
     @SerialName("weekend_bonus_yen") val weekendBonusYen: Int = 0,
+    @SerialName("adjustments_yen") val adjustmentsYen: Int = 0,
     @SerialName("transport_yen") val transportYen: Int = 0,
     @SerialName("total_yen") val totalYen: Int = 0,
 )
@@ -390,6 +543,7 @@ data class PayrollResponse(
     @SerialName("month_totals") val monthTotals: PayrollTotals = PayrollTotals(),
     @SerialName("workplace_breakdown") val workplaceBreakdown: List<WorkplacePayrollBreakdown> = emptyList(),
     val workplaces: List<Workplace> = emptyList(),
+    @SerialName("calendar_shifts") val calendarShifts: List<CalendarEntry> = emptyList(),
     val annual: AnnualPayrollSummary = AnnualPayrollSummary(year = currentJstDate().year),
 )
 
@@ -491,26 +645,137 @@ internal fun durationMinutes(
     return Duration.between(startTime, endTime).toMinutes().toInt()
 }
 
+private val jpHolidaysCache = java.util.concurrent.ConcurrentHashMap<Int, Set<LocalDate>>()
+
+internal fun jpHolidaysForYear(year: Int): Set<LocalDate> =
+    jpHolidaysCache.getOrPut(year) {
+        fun nthWeekday(m: Int, dow: DayOfWeek, nth: Int): LocalDate =
+            LocalDate.of(year, m, 1).with(TemporalAdjusters.dayOfWeekInMonth(nth, dow))
+
+        val base = linkedSetOf(
+            LocalDate.of(year, 1, 1),
+            LocalDate.of(year, 2, 11),
+            LocalDate.of(year, 4, 29),
+            LocalDate.of(year, 5, 3),
+            LocalDate.of(year, 5, 4),
+            LocalDate.of(year, 5, 5),
+            LocalDate.of(year, 11, 3),
+            LocalDate.of(year, 11, 23),
+        )
+        if (year >= 2020) base.add(LocalDate.of(year, 2, 23))
+        base.add(if (year >= 2000) nthWeekday(1, DayOfWeek.MONDAY, 2) else LocalDate.of(year, 1, 15))
+        when (year) {
+            2020 -> base.addAll(listOf(LocalDate.of(2020, 7, 23), LocalDate.of(2020, 7, 24), LocalDate.of(2020, 8, 10)))
+            2021 -> base.addAll(listOf(LocalDate.of(2021, 7, 22), LocalDate.of(2021, 7, 23), LocalDate.of(2021, 8, 8)))
+            else -> {
+                if (year >= 2003) base.add(nthWeekday(7, DayOfWeek.MONDAY, 3))
+                else if (year >= 1996) base.add(LocalDate.of(year, 7, 20))
+                if (year >= 2016) base.add(LocalDate.of(year, 8, 11))
+                if (year >= 2000) base.add(nthWeekday(10, DayOfWeek.MONDAY, 2))
+            }
+        }
+        if (year >= 2003) base.add(nthWeekday(9, DayOfWeek.MONDAY, 3))
+        else if (year >= 1966) base.add(LocalDate.of(year, 9, 15))
+        if (year in 1980..2099) {
+            val delta = year - 1980
+            val leap = delta / 4
+            val vernal = (20.8431 + 0.242194 * delta - leap).toInt()
+            val autumn = (23.2488 + 0.242194 * delta - leap).toInt()
+            base.add(LocalDate.of(year, 3, vernal))
+            base.add(LocalDate.of(year, 9, autumn))
+        }
+        val citizens =
+            base
+                .map { it.plusDays(1) }
+                .filter { it !in base && it.plusDays(1) in base }
+                .toSet()
+        val substitute = linkedSetOf<LocalDate>()
+        base.sorted().forEach { ref ->
+            if (ref.dayOfWeek == DayOfWeek.SUNDAY) {
+                var cand = ref.plusDays(1)
+                while (cand in base || cand in citizens || cand in substitute) {
+                    cand = cand.plusDays(1)
+                }
+                substitute.add(cand)
+            }
+        }
+        base + citizens + substitute
+    }
+
+internal fun isJpHoliday(date: LocalDate): Boolean = date in jpHolidaysForYear(date.year)
+
+internal fun computePaydayDate(
+    month: YearMonth,
+    monthOffset: Int = 1,
+    paydayDay: Int = 0,
+    holidayShift: String = "none",
+): LocalDate {
+    val targetYm = month.plusMonths(monthOffset.toLong())
+    val actualDay = if (paydayDay <= 0) targetYm.lengthOfMonth() else paydayDay.coerceAtMost(targetYm.lengthOfMonth())
+    var d = targetYm.atDay(actualDay)
+    when (holidayShift) {
+        "before" -> while (d.dayOfWeek.value >= 6 || isJpHoliday(d)) d = d.minusDays(1)
+        "after" -> while (d.dayOfWeek.value >= 6 || isJpHoliday(d)) d = d.plusDays(1)
+    }
+    return d
+}
+
+internal fun formatPaydayRuleJa(
+    monthOffset: Int,
+    paydayDay: Int,
+    holidayShift: String,
+): String {
+    val monthWord = when (monthOffset) {
+        0 -> "当月"
+        2 -> "翌々月"
+        else -> "翌月"
+    }
+    val dayWord = if (paydayDay <= 0) "末日" else "${paydayDay}日"
+    val shiftWord = when (holidayShift) {
+        "before" -> "（土日祝は前日）"
+        "after" -> "（土日祝は翌日）"
+        else -> ""
+    }
+    return "$monthWord$dayWord$shiftWord"
+}
+
+internal fun formatMinuteOfDay(minute: Int): String {
+    val norm = ((minute % 1440) + 1440) % 1440
+    return "%02d:%02d".format(norm / 60, norm % 60)
+}
+
+internal fun parseMinuteOfDay(text: String): Int? {
+    val parts = text.trim().split(":")
+    if (parts.size != 2) return null
+    val h = parts[0].toIntOrNull() ?: return null
+    val m = parts[1].toIntOrNull() ?: return null
+    if (h !in 0..23 || m !in 0..59) return null
+    return h * 60 + m
+}
+
 internal fun countNightMinutes(
     startDt: LocalDateTime,
     endDt: LocalDateTime,
+    nightStartMinute: Int = 1320,
+    nightEndMinute: Int = 300,
 ): Int {
-    if (!endDt.isAfter(startDt)) return 0
+    if (!endDt.isAfter(startDt) || nightStartMinute == nightEndMinute) return 0
     var total = 0L
     var dayCursor = startDt.toLocalDate().minusDays(1)
-    val limit = endDt.toLocalDate().plusDays(2)
-    while (dayCursor.isBefore(limit)) {
-        val windows =
-            listOf(
-                dayCursor.atTime(0, 0) to dayCursor.atTime(5, 0),
-                dayCursor.atTime(22, 0) to dayCursor.plusDays(1).atTime(0, 0),
-            )
-        for ((wStart, wEnd) in windows) {
-            val lo = if (startDt.isAfter(wStart)) startDt else wStart
-            val hi = if (endDt.isBefore(wEnd)) endDt else wEnd
-            if (hi.isAfter(lo)) {
-                total += Duration.between(lo, hi).toMinutes()
+    val limit = endDt.toLocalDate().plusDays(1)
+    val crossesMidnight = nightStartMinute > nightEndMinute
+    while (!dayCursor.isAfter(limit)) {
+        val wStart = dayCursor.atStartOfDay().plusMinutes(nightStartMinute.toLong())
+        val wEnd =
+            if (crossesMidnight) {
+                dayCursor.plusDays(1).atStartOfDay().plusMinutes(nightEndMinute.toLong())
+            } else {
+                dayCursor.atStartOfDay().plusMinutes(nightEndMinute.toLong())
             }
+        val lo = if (startDt.isAfter(wStart)) startDt else wStart
+        val hi = if (endDt.isBefore(wEnd)) endDt else wEnd
+        if (hi.isAfter(lo)) {
+            total += Duration.between(lo, hi).toMinutes()
         }
         dayCursor = dayCursor.plusDays(1)
     }
@@ -518,6 +783,7 @@ internal fun countNightMinutes(
 }
 
 internal data class ShiftPayPreview(
+    val payType: String = "hourly",
     val paidMinutes: Int,
     val nightMinutes: Int,
     val overtimeMinutes: Int,
@@ -525,6 +791,7 @@ internal data class ShiftPayPreview(
     val nightBonusYen: Int,
     val overtimeBonusYen: Int,
     val weekendBonusYen: Int,
+    val adjustmentsYen: Int = 0,
     val transportYen: Int,
     val wageOnlyYen: Int?,
     val totalYen: Int?,
@@ -537,20 +804,50 @@ internal fun computeShiftPayPreview(
     hourlyYen: Int?,
     workplace: Workplace? = null,
     transportOverride: Int? = null,
+    isOneOff: Boolean = false,
+    payTypeOverride: String? = null,
+    dailyYenOverride: Int? = null,
+    nightBonusModeOverride: String? = null,
+    nightMultiplierOverride: Double? = null,
+    nightBonusYenOverride: Int? = null,
+    nightStartMinuteOverride: Int? = null,
+    nightEndMinuteOverride: Int? = null,
+    overtimeBonusModeOverride: String? = null,
+    overtimeMultiplierOverride: Double? = null,
+    overtimeBonusYenOverride: Int? = null,
+    overtimeThresholdMinutesOverride: Int? = null,
+    adjustments: List<ShiftAdjustment> = emptyList(),
 ): ShiftPayPreview {
     val totalMin = Duration.between(startDt, endDt).toMinutes().toInt().coerceAtLeast(0)
     val paid = (totalMin - breakMinutes).coerceAtLeast(0)
-    val rawNight = countNightMinutes(startDt, endDt)
+    val rate = workplace?.effectiveRateForDate(startDt.toLocalDate().toString())
+    val payType = payTypeOverride ?: rate?.payType ?: "hourly"
+    val nightStartMin = nightStartMinuteOverride ?: rate?.nightStartMinute ?: 1320
+    val nightEndMin = nightEndMinuteOverride ?: rate?.nightEndMinute ?: 300
+
+    val rawNight = countNightMinutes(startDt, endDt, nightStartMin, nightEndMin)
     val rawDay = max(0, totalMin - rawNight)
     val remBreak = max(0, breakMinutes - rawDay)
     val paidNight = max(0, rawNight - remBreak)
 
-    val rate = workplace?.effectiveRateForDate(startDt.toLocalDate().toString())
+    val adjustmentsYen = adjustments.sumOf { it.amountYen }
     val effHourly = hourlyYen ?: rate?.hourlyYen
-    val hasAdvanced = workplace != null || transportOverride != null
+    val effDaily = dailyYenOverride ?: rate?.dailyYen
+    val hasAdvanced =
+        workplace != null ||
+            isOneOff ||
+            payType == "daily" ||
+            transportOverride != null ||
+            nightMultiplierOverride != null ||
+            nightBonusYenOverride != null ||
+            overtimeMultiplierOverride != null ||
+            overtimeBonusYenOverride != null ||
+            adjustments.isNotEmpty()
+
     if (!hasAdvanced) {
         val base = effHourly?.let { paid * it / 60 }
         return ShiftPayPreview(
+            payType = payType,
             paidMinutes = paid,
             nightMinutes = paidNight,
             overtimeMinutes = 0,
@@ -558,19 +855,72 @@ internal fun computeShiftPayPreview(
             nightBonusYen = 0,
             overtimeBonusYen = 0,
             weekendBonusYen = 0,
+            adjustmentsYen = adjustmentsYen,
             transportYen = 0,
             wageOnlyYen = base,
             totalYen = base,
         )
     }
-    val nightMult = rate?.nightMultiplier ?: 1.0
-    val otMult = rate?.overtimeMultiplier ?: 1.0
-    val otThresh = workplace?.overtimeThresholdMinutes ?: 480
+
+    val transport =
+        transportOverride
+            ?: if (workplace != null && rate?.transportMode != "monthly") rate?.transportYen ?: 0 else 0
+
+    val holidayDays = rate?.holidayDays ?: listOf(5, 6)
+    val includeJp = rate?.holidayIncludeJpHolidays ?: false
+    val startDate = startDt.toLocalDate()
+    val isHoliday = ((startDate.dayOfWeek.value - 1) in holidayDays) || (includeJp && isJpHoliday(startDate))
     val wkBonus = rate?.weekendBonusYen ?: 0
-    val transport = transportOverride ?: rate?.transportYen ?: 0
-    val otMin = if (otMult > 1.0) max(0, paid - otThresh) else 0
+
+    if (payType == "daily") {
+        if (effDaily == null) {
+            return ShiftPayPreview(
+                payType = payType,
+                paidMinutes = paid,
+                nightMinutes = paidNight,
+                overtimeMinutes = 0,
+                baseYen = null,
+                nightBonusYen = 0,
+                overtimeBonusYen = 0,
+                weekendBonusYen = 0,
+                adjustmentsYen = adjustmentsYen,
+                transportYen = transport,
+                wageOnlyYen = null,
+                totalYen = null,
+            )
+        }
+        val weekendTotal = if (isHoliday && wkBonus > 0) wkBonus else 0
+        val wageOnly = effDaily + weekendTotal + adjustmentsYen
+        return ShiftPayPreview(
+            payType = payType,
+            paidMinutes = paid,
+            nightMinutes = paidNight,
+            overtimeMinutes = 0,
+            baseYen = effDaily,
+            nightBonusYen = 0,
+            overtimeBonusYen = 0,
+            weekendBonusYen = weekendTotal,
+            adjustmentsYen = adjustmentsYen,
+            transportYen = transport,
+            wageOnlyYen = wageOnly,
+            totalYen = wageOnly + transport,
+        )
+    }
+
+    val nightMode = nightBonusModeOverride ?: rate?.nightBonusMode ?: "percent"
+    val nightMult = nightMultiplierOverride ?: rate?.nightMultiplier ?: 1.0
+    val nightYenRate = nightBonusYenOverride ?: rate?.nightBonusYen ?: 0
+
+    val otThresh = overtimeThresholdMinutesOverride ?: rate?.overtimeThresholdMinutes ?: 480
+    val otMode = overtimeBonusModeOverride ?: rate?.overtimeBonusMode ?: "percent"
+    val otMult = overtimeMultiplierOverride ?: rate?.overtimeMultiplier ?: 1.0
+    val otYenRate = overtimeBonusYenOverride ?: rate?.overtimeBonusYen ?: 0
+    val otActive = if (otMode == "yen") otYenRate > 0 else otMult > 1.0
+    val otMin = if (otActive) max(0, paid - otThresh) else 0
+
     if (effHourly == null) {
         return ShiftPayPreview(
+            payType = payType,
             paidMinutes = paid,
             nightMinutes = paidNight,
             overtimeMinutes = otMin,
@@ -578,18 +928,38 @@ internal fun computeShiftPayPreview(
             nightBonusYen = 0,
             overtimeBonusYen = 0,
             weekendBonusYen = 0,
+            adjustmentsYen = adjustmentsYen,
             transportYen = transport,
             wageOnlyYen = null,
             totalYen = null,
         )
     }
     val base = paid * effHourly / 60
-    val nightBonus = round(paidNight * effHourly * max(0.0, nightMult - 1.0) / 60.0).toInt()
-    val otBonus = round(otMin * effHourly * max(0.0, otMult - 1.0) / 60.0).toInt()
-    val isWeekend = startDt.dayOfWeek.value >= 6
-    val weekendTotal = if (isWeekend && wkBonus > 0) paid * wkBonus / 60 else 0
-    val wageOnly = base + nightBonus + otBonus + weekendTotal
+    val hasEntryNightOverride =
+        nightMultiplierOverride != null || nightBonusModeOverride != null || nightBonusYenOverride != null
+    val nightBonus =
+        when {
+            isHoliday && workplace != null && !isOneOff && !hasEntryNightOverride && rate != null && rate.holidayNightEnabled && paidNight > 0 -> {
+                if (rate.holidayNightBonusMode == "yen") {
+                    round(paidNight * max(0, rate.holidayNightBonusYen ?: 0) / 60.0).toInt()
+                } else {
+                    val hnMult = rate.holidayNightMultiplier ?: nightMult
+                    round(paidNight * (effHourly + wkBonus) * max(0.0, hnMult - 1.0) / 60.0).toInt()
+                }
+            }
+            nightMode == "yen" -> round(paidNight * max(0, nightYenRate) / 60.0).toInt()
+            else -> round(paidNight * effHourly * max(0.0, nightMult - 1.0) / 60.0).toInt()
+        }
+    val otBonus =
+        if (otMode == "yen") {
+            round(otMin * max(0, otYenRate) / 60.0).toInt()
+        } else {
+            round(otMin * effHourly * max(0.0, otMult - 1.0) / 60.0).toInt()
+        }
+    val weekendTotal = if (isHoliday && wkBonus > 0) paid * wkBonus / 60 else 0
+    val wageOnly = base + nightBonus + otBonus + weekendTotal + adjustmentsYen
     return ShiftPayPreview(
+        payType = payType,
         paidMinutes = paid,
         nightMinutes = paidNight,
         overtimeMinutes = otMin,
@@ -597,6 +967,7 @@ internal fun computeShiftPayPreview(
         nightBonusYen = nightBonus,
         overtimeBonusYen = otBonus,
         weekendBonusYen = weekendTotal,
+        adjustmentsYen = adjustmentsYen,
         transportYen = transport,
         wageOnlyYen = wageOnly,
         totalYen = wageOnly + transport,
@@ -734,7 +1105,7 @@ internal fun CalendarEntry.sourceLabelJa(): String =
         "today_home" -> "課題・メール締切"
         else ->
             when (kind) {
-                "shift" -> workplaceName ?: "シフト"
+                "shift" -> if (isOneOff) "単発" else (workplaceName ?: "シフト")
                 "deadline" -> "締切"
                 else -> "予定"
             }
@@ -791,11 +1162,28 @@ internal fun formatCutoffDayJa(cutoffDay: Int): String =
 internal fun formatShiftMeta(entry: CalendarEntry): String? {
     if (!entry.isShift) return null
     val parts = mutableListOf<String>()
-    entry.workplaceName?.let { parts.add(it) }
+    if (entry.isOneOff) {
+        parts.add("単発バイト")
+        entry.paydayDate?.takeIf { it.length >= 10 }?.let { d ->
+            val m = d.substring(5, 7).toIntOrNull()
+            val day = d.substring(8, 10).toIntOrNull()
+            if (m != null && day != null) parts.add("給料日 $m/$day")
+        }
+    } else {
+        entry.workplaceName?.let { parts.add(it) }
+    }
     entry.effectivePaidMinutes?.let { parts.add("実働 ${formatDurationJa(it)}") }
     if (entry.nightMinutes > 0) parts.add("深夜 ${formatDurationJa(entry.nightMinutes)}")
     if (entry.breakMinutes > 0) parts.add("休憩 ${entry.breakMinutes}分")
-    entry.hourlyYen?.let { parts.add("時給 ${formatYenJa(it)}") }
+    if (entry.payType == "daily") {
+        entry.dailyYen?.let { parts.add("日給 ${formatYenJa(it)}") }
+    } else {
+        entry.hourlyYen?.let { parts.add("時給 ${formatYenJa(it)}") }
+    }
+    if (entry.adjustmentsYen != 0) {
+        val sign = if (entry.adjustmentsYen > 0) "+" else "-"
+        parts.add("手当/天引 $sign${formatYenJa(kotlin.math.abs(entry.adjustmentsYen))}")
+    }
     if (entry.effectiveTransportYen > 0) parts.add("交通費 ${formatYenJa(entry.effectiveTransportYen)}")
     entry.effectiveEstimatedYen?.let { parts.add("概算 ${formatYenJa(it)}") }
     return parts.joinToString(" · ").takeIf { it.isNotEmpty() }
@@ -828,8 +1216,34 @@ internal fun validateCalendarInput(
     transportYenText: String = "",
     noteText: String = "",
     pushToGoogle: Boolean? = null,
+    isOneOff: Boolean = false,
+    payTypeOverride: String? = null,
+    dailyYenText: String = "",
+    paydayDateText: String = "",
+    colorKey: String? = null,
+    nightBonusModeOverride: String? = null,
+    nightMultiplierOverride: Double? = null,
+    nightBonusYenOverride: Int? = null,
+    nightStartMinuteOverride: Int? = null,
+    nightEndMinuteOverride: Int? = null,
+    overtimeBonusModeOverride: String? = null,
+    overtimeMultiplierOverride: Double? = null,
+    overtimeBonusYenOverride: Int? = null,
+    overtimeThresholdMinutesOverride: Int? = null,
+    adjustments: List<ShiftAdjustment> = emptyList(),
 ): EntryValidation {
-    val cleanTitle = title.trim()
+    val cleanKind = when (kind) {
+        "shift" -> "shift"
+        "deadline" -> "deadline"
+        else -> "event"
+    }
+    val isShift = cleanKind == "shift"
+    val cleanTitle =
+        if (isShift && isOneOff && title.isBlank()) {
+            "単発バイト"
+        } else {
+            title.trim()
+        }
     if (cleanTitle.isEmpty()) return EntryValidation.Invalid("件名を入力してください")
     if (cleanTitle.length > 200) return EntryValidation.Invalid("件名は200文字以内で入力してください")
     val startIso = "${startDate.trim()}T${startTime.trim()}"
@@ -841,12 +1255,14 @@ internal fun validateCalendarInput(
     val totalMinutes = Duration.between(startDt, endDt).toMinutes().toInt()
     if (totalMinutes <= 0) return EntryValidation.Invalid("終了日時は開始日時より後を指定してください")
 
-    val cleanKind = when (kind) {
-        "shift" -> "shift"
-        "deadline" -> "deadline"
-        else -> "event"
-    }
-    val isShift = cleanKind == "shift"
+    val effWorkplace = if (isShift && !isOneOff) workplace else null
+    val resolvedPayType =
+        if (!isShift) {
+            null
+        } else {
+            payTypeOverride ?: effWorkplace?.effectiveRateForDate(startDt.toLocalDate().toString())?.payType
+        }
+
     val breakMinutes =
         if (!isShift) {
             0
@@ -861,7 +1277,7 @@ internal fun validateCalendarInput(
     }
 
     val hourlyYen =
-        if (!isShift || hourlyYenText.isBlank()) {
+        if (!isShift || hourlyYenText.isBlank() || resolvedPayType == "daily") {
             null
         } else {
             hourlyYenText.trim().toIntOrNull()
@@ -870,6 +1286,34 @@ internal fun validateCalendarInput(
     if (hourlyYen != null && hourlyYen < 0) {
         return EntryValidation.Invalid("時給は0円以上で入力してください")
     }
+
+    val dailyYen =
+        if (!isShift || dailyYenText.isBlank() || resolvedPayType != "daily") {
+            null
+        } else {
+            dailyYenText.trim().toIntOrNull()
+                ?: return EntryValidation.Invalid("日給は整数（円）で入力してください")
+        }
+    if (dailyYen != null && dailyYen < 0) {
+        return EntryValidation.Invalid("日給は0円以上で入力してください")
+    }
+    if (isShift && isOneOff) {
+        if (resolvedPayType == "daily" && dailyYen == null) {
+            return EntryValidation.Invalid("単発バイトの日給を入力してください")
+        }
+        if (resolvedPayType != "daily" && hourlyYen == null) {
+            return EntryValidation.Invalid("単発バイトの時給を入力してください")
+        }
+    }
+
+    val cleanPaydayDate =
+        if (!isShift || !isOneOff || paydayDateText.isBlank()) {
+            null
+        } else {
+            val trimmedPayday = paydayDateText.trim()
+            runCatching { LocalDate.parse(trimmedPayday).toString() }.getOrNull()
+                ?: return EntryValidation.Invalid("給料日は YYYY-MM-DD 形式で入力してください")
+        }
 
     val transportYen =
         if (!isShift || transportYenText.isBlank()) {
@@ -889,12 +1333,27 @@ internal fun validateCalendarInput(
                 endDt = endDt,
                 breakMinutes = breakMinutes,
                 hourlyYen = hourlyYen,
-                workplace = workplace,
+                workplace = effWorkplace,
                 transportOverride = transportYen,
+                isOneOff = isOneOff,
+                payTypeOverride = resolvedPayType,
+                dailyYenOverride = dailyYen,
+                nightBonusModeOverride = nightBonusModeOverride,
+                nightMultiplierOverride = nightMultiplierOverride,
+                nightBonusYenOverride = nightBonusYenOverride,
+                nightStartMinuteOverride = nightStartMinuteOverride,
+                nightEndMinuteOverride = nightEndMinuteOverride,
+                overtimeBonusModeOverride = overtimeBonusModeOverride,
+                overtimeMultiplierOverride = overtimeMultiplierOverride,
+                overtimeBonusYenOverride = overtimeBonusYenOverride,
+                overtimeThresholdMinutesOverride = overtimeThresholdMinutesOverride,
+                adjustments = adjustments,
             )
         } else {
             null
         }
+    val validAdjustments = if (isShift && adjustments.isNotEmpty()) adjustments else null
+    val includeHourlyOnlyOverrides = isShift && resolvedPayType != "daily"
     return EntryValidation.Valid(
         request =
             CalendarEntryRequest(
@@ -905,10 +1364,25 @@ internal fun validateCalendarInput(
                 end = endDt.format(TIMESTAMP_FORMATTER),
                 breakMinutes = breakMinutes,
                 hourlyYen = hourlyYen,
-                workplaceId = if (isShift) workplace?.id else null,
+                workplaceId = effWorkplace?.id,
                 transportYen = transportYen,
+                nightMultiplier = if (includeHourlyOnlyOverrides) nightMultiplierOverride else null,
+                overtimeMultiplier = if (includeHourlyOnlyOverrides) overtimeMultiplierOverride else null,
                 note = noteText.trim().takeIf { it.isNotEmpty() },
                 pushToGoogle = pushToGoogle,
+                isOneOff = isShift && isOneOff,
+                payType = if (isShift && isOneOff) (resolvedPayType ?: "hourly") else null,
+                dailyYen = dailyYen,
+                paydayDate = cleanPaydayDate,
+                colorKey = if (isShift && isOneOff) colorKey else null,
+                nightBonusMode = if (includeHourlyOnlyOverrides) nightBonusModeOverride else null,
+                nightBonusYen = if (includeHourlyOnlyOverrides) nightBonusYenOverride else null,
+                nightStartMinute = if (includeHourlyOnlyOverrides) nightStartMinuteOverride else null,
+                nightEndMinute = if (includeHourlyOnlyOverrides) nightEndMinuteOverride else null,
+                overtimeBonusMode = if (includeHourlyOnlyOverrides) overtimeBonusModeOverride else null,
+                overtimeBonusYen = if (includeHourlyOnlyOverrides) overtimeBonusYenOverride else null,
+                overtimeThresholdMinutes = if (includeHourlyOnlyOverrides) overtimeThresholdMinutesOverride else null,
+                adjustments = validAdjustments,
             ),
         paidMinutes = preview?.paidMinutes,
         estimatedYen = preview?.totalYen,

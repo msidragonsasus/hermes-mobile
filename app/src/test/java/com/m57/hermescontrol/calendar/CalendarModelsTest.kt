@@ -468,4 +468,133 @@ class CalendarModelsTest {
         assertEquals(listOf("rev-open"), merged.openReview.map { it.id })
         assertEquals(2, merged.totalReviewCount)
     }
+
+    @Test
+    fun jpHolidaysAndPaydayAdjustmentsMatchServerRules() {
+        assertTrue(isJpHoliday(LocalDate.of(2026, 1, 1)))
+        assertTrue(isJpHoliday(LocalDate.of(2026, 1, 12)))
+        assertTrue(isJpHoliday(LocalDate.of(2026, 3, 20)))
+        assertTrue(isJpHoliday(LocalDate.of(2026, 5, 6)))
+        assertTrue(isJpHoliday(LocalDate.of(2026, 9, 22)))
+        assertFalse(isJpHoliday(LocalDate.of(2026, 11, 24)))
+
+        assertEquals(LocalDate.of(2026, 12, 25), computePaydayDate(YearMonth.of(2026, 11), 1, 25, "none"))
+        assertEquals(LocalDate.of(2026, 10, 30), computePaydayDate(YearMonth.of(2026, 10), 0, 0, "before"))
+        assertEquals(LocalDate.of(2026, 11, 2), computePaydayDate(YearMonth.of(2026, 10), 0, 0, "after"))
+        assertEquals(LocalDate.of(2026, 11, 20), computePaydayDate(YearMonth.of(2026, 10), 1, 23, "before"))
+        assertEquals(LocalDate.of(2026, 11, 24), computePaydayDate(YearMonth.of(2026, 10), 1, 23, "after"))
+    }
+
+    @Test
+    fun dailyPayCustomNightWindowJpHolidaysHolidayNightAndAdjustments() {
+        val dailyWp =
+            Workplace(
+                id = "wp-daily",
+                name = "イベント",
+                payType = "daily",
+                dailyYen = 12000,
+                transportMode = "monthly",
+                transportYen = 4000,
+            )
+        val dailyStart = LocalDate.of(2026, 11, 14).atTime(14, 0)
+        val dailyPay = computeShiftPayPreview(dailyStart, dailyStart.plusHours(11), 60, null, dailyWp)
+        assertEquals("daily", dailyPay.payType)
+        assertEquals(0, dailyPay.overtimeMinutes)
+        assertEquals(0, dailyPay.nightBonusYen)
+        assertEquals(0, dailyPay.transportYen)
+        assertEquals(12000, dailyPay.totalYen)
+
+        val advWp =
+            Workplace(
+                id = "wp-adv",
+                name = "塾チューター",
+                hourlyYen = 1500,
+                transportYen = 800,
+                holidayDays = listOf(2), // Wednesday
+                holidayIncludeJpHolidays = true,
+                weekendBonusYen = 200,
+                nightStartMinute = 23 * 60,
+                nightEndMinute = 6 * 60,
+                nightBonusMode = "yen",
+                nightBonusYen = 400,
+                holidayNightEnabled = true,
+                holidayNightBonusMode = "yen",
+                holidayNightBonusYen = 600,
+                overtimeThresholdMinutes = 360,
+                overtimeBonusMode = "yen",
+                overtimeBonusYen = 300,
+            )
+        val holStart = LocalDate.of(2026, 11, 23).atTime(18, 0) // 勤労感謝の日 (Mon)
+        val holPay =
+            computeShiftPayPreview(
+                startDt = holStart,
+                endDt = holStart.plusHours(6),
+                breakMinutes = 0,
+                hourlyYen = null,
+                workplace = advWp,
+                adjustments = listOf(ShiftAdjustment("食事補助", 1000), ShiftAdjustment("源泉", -300)),
+            )
+        assertEquals(60, holPay.nightMinutes)
+        assertEquals(600, holPay.nightBonusYen)
+        assertEquals(1200, holPay.weekendBonusYen)
+        assertEquals(700, holPay.adjustmentsYen)
+        assertEquals(11500, holPay.wageOnlyYen) // 9000 + 600 + 1200 + 700
+        assertEquals(12300, holPay.totalYen)
+    }
+
+    @Test
+    fun oneOffValidationAllowsBlankTitleAndComputesDirectAllowances() {
+        val valid =
+            validateCalendarInput(
+                id = null,
+                kind = "shift",
+                title = "",
+                startDate = "2026-11-12",
+                startTime = "20:00",
+                endDate = "2026-11-13",
+                endTime = "05:00",
+                breakText = "0",
+                hourlyYenText = "1400",
+                isOneOff = true,
+                payTypeOverride = "hourly",
+                paydayDateText = "2026-11-20",
+                colorKey = "warning",
+                nightBonusModeOverride = "percent",
+                nightMultiplierOverride = 1.25,
+                overtimeBonusModeOverride = "percent",
+                overtimeMultiplierOverride = 1.25,
+                overtimeThresholdMinutesOverride = 480,
+                adjustments = listOf(ShiftAdjustment("遠方手当", 500)),
+            ) as EntryValidation.Valid
+        assertEquals("単発バイト", valid.request.title)
+        assertTrue(valid.request.isOneOff)
+        assertEquals("2026-11-20", valid.request.paydayDate)
+        assertEquals("warning", valid.request.colorKey)
+        assertEquals(15900, valid.estimatedYen) // 12600 + 2450 + 350 + 500
+    }
+
+    @Test
+    fun workplaceRequestWirePayloadSerializesNewFieldsWhileKeepingOmissionContract() {
+        val json = kotlinx.serialization.json.Json { encodeDefaults = false }
+        val req =
+            WorkplaceRequest(
+                name = "テスト先",
+                payType = "daily",
+                dailyYen = 10000,
+                transportMode = "monthly",
+                transportYen = 5000,
+                paydayMonthOffset = 2,
+                paydayDay = 15,
+                paydayHolidayShift = "before",
+                holidayDays = listOf(0, 6),
+                holidayIncludeJpHolidays = true,
+            )
+        val wire = req.wirePayload(json)
+        assertFalse("wage_rates" in wire)
+        assertFalse("break_rules" in wire)
+        assertEquals("\"daily\"", wire["pay_type"].toString())
+        assertEquals("10000", wire["daily_yen"].toString())
+        assertEquals("\"monthly\"", wire["transport_mode"].toString())
+        assertEquals("true", wire["holiday_include_jp_holidays"].toString())
+    }
 }

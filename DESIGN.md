@@ -304,6 +304,19 @@ existing code. A Material import or a rounded rectangle does not prove complianc
   break; wages are effective-dated revisions (`YYYY-MM` → yen) and a shift with a
   workplace stores no wage unless it is a deliberate override. Rejected: an
   hour-only overtime threshold, one static default break, and one static wage.
+- 2026-11-29 (ShiftBoard-inspired payroll, workplace & one-off redesign):
+  `PayrollScreen`（「シフト・給与」）uses a 2-tab `SecondaryTabRow` layout
+  (**「シフト」** with shifts-only shared `MonthlyCalendarGrid` + direct shift entry,
+  and **「給料・勤務先」** with monthly hero estimate, workplace breakdown, annual
+  wall, and workplace presets) while keeping shifts synchronized with Home and
+  `CalendarScreen`. Workplace settings use progressive ON/OFF switches (visible
+  defaults: name, theme-token color key, hourly/daily pay, daily/monthly transport +
+  cap, cutoff day, payday + weekend/holiday shift; optional switches for holiday pay
+  [custom weekdays + Japanese holidays], night pay, holiday-night pay, overtime
+  [hours + minutes], and shift-length break rules; hourly-only allowances hidden on
+  daily pay) and period-based full-field revisions (`給料改定`). Shift entry
+  supports unattached one-off jobs (`単発バイト`) and per-shift `手当・天引`
+  adjustments inside `CalendarEditorSheet`.
 
 When the user rejects a design, record it here in the same change.
 

@@ -712,6 +712,23 @@ internal fun MonthlyCalendarGrid(
     }
 }
 
+/** Theme-token colors for workplace/shift tags (container, onContainer, accent). Zero hardcoded hexes. */
+@Composable
+internal fun workplaceColorTokens(colorKey: String?): Triple<Color, Color, Color> {
+    val colors = MaterialTheme.colorScheme
+    val statusColors = LocalHermesStatusColors.current
+    return when (colorKey) {
+        "info" -> Triple(statusColors.infoContainer, statusColors.info, statusColors.info)
+        "success" -> Triple(statusColors.successContainer, statusColors.success, statusColors.success)
+        "warning" -> Triple(statusColors.warningContainer, statusColors.warning, statusColors.warning)
+        "error" -> Triple(statusColors.errorContainer, statusColors.error, statusColors.error)
+        "tertiary" -> Triple(colors.tertiaryContainer, colors.onTertiaryContainer, colors.tertiary)
+        "secondary" -> Triple(colors.secondaryContainer, colors.onSecondaryContainer, colors.secondary)
+        "neutral" -> Triple(colors.surfaceContainerHigh, colors.onSurfaceVariant, statusColors.neutral)
+        else -> Triple(colors.primaryContainer, colors.onPrimaryContainer, colors.primary)
+    }
+}
+
 @Composable
 private fun CalendarDayCell(
     date: LocalDate,
@@ -767,7 +784,10 @@ private fun CalendarDayCell(
             val (bg, fg) =
                 when {
                     entry.isDeadline -> colors.errorContainer to colors.onErrorContainer
-                    entry.isShift -> colors.primaryContainer to colors.onPrimaryContainer
+                    entry.isShift -> {
+                        val (cBg, cFg, _) = workplaceColorTokens(entry.colorKey)
+                        cBg to cFg
+                    }
                     else -> colors.secondaryContainer to colors.onSecondaryContainer
                 }
             Text(
@@ -814,6 +834,7 @@ internal fun CalendarEntryRow(
     val prefix = if (showDatePrefix) "${date.monthValue}/${date.dayOfMonth} " else ""
     val shiftMeta = formatShiftMeta(entry)
     val syncedTag = if (entry.googleEventId != null && entry.source != "google") " · Google同期済" else ""
+    val shiftTint = if (entry.isShift) workplaceColorTokens(entry.colorKey).third else MaterialTheme.colorScheme.primary
     CompactListRow(
         onClick = onClick,
         leading = {
@@ -828,7 +849,7 @@ internal fun CalendarEntryRow(
                 modifier = Modifier.size(20.dp),
                 tint =
                     when {
-                        entry.isShift -> MaterialTheme.colorScheme.primary
+                        entry.isShift -> shiftTint
                         entry.isDeadline -> statusColors.error
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
