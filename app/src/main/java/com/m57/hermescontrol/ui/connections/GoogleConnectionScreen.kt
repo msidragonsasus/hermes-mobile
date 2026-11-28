@@ -4,7 +4,6 @@ import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -13,13 +12,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Email
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -28,9 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -43,11 +35,8 @@ import com.m57.hermescontrol.career.findActivity
 import com.m57.hermescontrol.data.local.AppScope
 import com.m57.hermescontrol.theme.LocalSpacing
 import com.m57.hermescontrol.ui.common.HermesScaffold
-import com.m57.hermescontrol.ui.common.HermesTextField
 import com.m57.hermescontrol.ui.common.NavIcon
-import com.m57.hermescontrol.ui.common.SettingsAvatar
 import com.m57.hermescontrol.ui.common.SettingsGroup
-import com.m57.hermescontrol.ui.common.SettingsGroupLabel
 import com.m57.hermescontrol.ui.common.SettingsMenuItem
 import com.m57.hermescontrol.ui.common.SettingsOverflowMenu
 import com.m57.hermescontrol.ui.common.SettingsRow
@@ -187,74 +176,57 @@ internal fun GoogleAccountsSection(
     sectionTitle: String = "接続済みアカウント",
     footnote: String? = null,
 ) {
-    val spacing = LocalSpacing.current
     var editing by remember { mutableStateOf<GoogleConnectedAccount?>(null) }
     var disconnecting by remember { mutableStateOf<GoogleConnectedAccount?>(null) }
     var label by remember { mutableStateOf("") }
     var connectSheet by remember { mutableStateOf(false) }
     val status = state.status
     val accounts = status?.accounts.orEmpty()
-    val error = MaterialTheme.colorScheme.error
+    val canAdd = !state.busy && (status?.can_add == true || status?.state == "disconnected")
 
-    state.error?.let {
-        Text(
-            it,
-            color = error,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(start = spacing.lg, top = spacing.sm).testTag("google_connection_error"),
-        )
-    }
-
-    SettingsGroupLabel(sectionTitle)
-    SettingsGroup(Modifier.testTag("google_connection_status")) {
-        accounts.forEach { account ->
-            row {
+    ConnectedAccountsSection(
+        accounts =
+            accounts.map { account ->
                 val needsReconnect = account.state != "connected"
-                SettingsRow(
+                ConnectedAccountItem(
+                    id = account.id,
                     title = account.email,
                     subtitle =
                         listOfNotNull(
                             account.label.ifBlank { "ラベル未設定" },
                             "再接続が必要です".takeIf { needsReconnect },
                         ).joinToString(" · "),
-                    subtitleColor = if (needsReconnect) error else Color.Unspecified,
-                    modifier = Modifier.testTag("google_account_${account.id}"),
-                    leading = { SettingsAvatar(account.label.ifBlank { account.email }.take(2), account.email) },
-                    trailing = {
-                        SettingsOverflowMenu(
-                            listOf(
-                                SettingsMenuItem("用途名を変更") {
-                                    editing = account
-                                    label = account.label
-                                },
-                                SettingsMenuItem("接続し直す") { onConnect(account.id) },
-                                SettingsMenuItem("切断") { disconnecting = account },
-                            ),
-                            contentDescription = "${account.email}の接続操作",
-                            enabled = !state.busy,
-                            testTag = "google_account_menu_${account.id}",
-                        )
-                    },
+                    avatarLabel = account.label.ifBlank { account.email }.take(2),
+                    avatarSeed = account.email,
+                    needsAttention = needsReconnect,
+                    rowTestTag = "google_account_${account.id}",
+                    menuTestTag = "google_account_menu_${account.id}",
+                    menuItems =
+                        listOf(
+                            SettingsMenuItem("用途名を変更") {
+                                editing = account
+                                label = account.label
+                            },
+                            SettingsMenuItem("接続し直す") { onConnect(account.id) },
+                            SettingsMenuItem("切断") { disconnecting = account },
+                        ),
                 )
-            }
-        }
-        if (accounts.isEmpty()) {
-            row {
-                SettingsRow(
-                    title =
-                        when (status?.state) {
-                            "connected" -> "接続済み · ${status.email.orEmpty()}"
-                            "disconnected" -> "まだアカウントが接続されていません。"
-                            "setup_required" -> "Hermes側でGoogle連携の初期設定が必要です。"
-                            "reauth_required" -> "以前の接続を確認できません。接続し直してください。"
-                            else -> if (state.busy) "接続を確認中…" else "接続状態を確認できません。"
-                        },
-                )
-            }
-        }
-        row {
-            val canAdd = !state.busy && (status?.can_add == true || status?.state == "disconnected")
-            SettingsRow(
+            },
+        emptyMessage =
+            when (status?.state) {
+                "connected" -> "接続済み · ${status.email.orEmpty()}"
+                "disconnected" -> "まだアカウントが接続されていません。"
+                "setup_required" -> "Hermes側でGoogle連携の初期設定が必要です。"
+                "reauth_required" -> "以前の接続を確認できません。接続し直してください。"
+                else -> if (state.busy) "接続を確認中…" else "接続状態を確認できません。"
+            },
+        sectionTitle = sectionTitle,
+        busy = state.busy,
+        errorMessage = state.error,
+        errorTestTag = "google_connection_error",
+        groupTestTag = "google_connection_status",
+        addAction =
+            ConnectedAccountsAddAction(
                 title =
                     when {
                         state.busy -> "接続を確認中…"
@@ -262,16 +234,16 @@ internal fun GoogleAccountsSection(
                         else -> "別のアカウントを追加"
                     },
                 enabled = canAdd,
+                testTag = "google_connect",
                 onClick = { connectSheet = true },
-                modifier = Modifier.testTag("google_connect"),
-                leading = { Icon(Icons.Default.Add, null, Modifier.size(24.dp)) },
-            )
-        }
-    }
-    if (status != null && !status.multi_account && status.state == "connected") {
-        Footnote("複数アカウントを使うには、Hermesサーバーの更新が必要です。")
-    }
-    footnote?.let { Footnote(it) }
+            ),
+        footnotes =
+            listOfNotNull(
+                "複数アカウントを使うには、Hermesサーバーの更新が必要です。"
+                    .takeIf { status != null && !status.multi_account && status.state == "connected" },
+                footnote,
+            ),
+    )
 
     if (connectSheet) {
         // Explain once in a sheet, then go straight to Google's account picker.
@@ -286,42 +258,27 @@ internal fun GoogleAccountsSection(
         )
     }
     editing?.let { account ->
-        AlertDialog(
-            onDismissRequest = { editing = null },
-            title = { Text("用途名を設定") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
-                    Text(account.email)
-                    HermesTextField(
-                        value = label,
-                        onValueChange = { if (it.length <= 40) label = it },
-                        label = { Text("例：メイン、個人、仕事、学校") },
-                        singleLine = true,
-                        modifier = Modifier.testTag("google_account_label"),
-                    )
-                }
+        AccountLabelDialog(
+            accountTitle = account.email,
+            value = label,
+            onValueChange = { label = it },
+            onConfirm = {
+                editing = null
+                onRename(account.id, label)
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    editing = null
-                    onRename(account.id, label)
-                }) { Text("保存") }
-            },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("キャンセル") } },
+            onDismiss = { editing = null },
+            fieldTestTag = "google_account_label",
         )
     }
     disconnecting?.let { account ->
-        AlertDialog(
-            onDismissRequest = { disconnecting = null },
-            title = { Text("このアカウントを切断しますか？") },
-            text = { Text("${account.email}\nこのアカウントでの取得ができなくなります。保存済みメールとGoogle側の許可は保持します。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    disconnecting = null
-                    onDisconnect(account.id)
-                }) { Text("切断") }
+        AccountDisconnectDialog(
+            title = "このアカウントを切断しますか？",
+            body = "${account.email}\nこのアカウントでの取得ができなくなります。保存済みメールとGoogle側の許可は保持します。",
+            onConfirm = {
+                disconnecting = null
+                onDisconnect(account.id)
             },
-            dismissButton = { TextButton(onClick = { disconnecting = null }) { Text("キャンセル") } },
+            onDismiss = { disconnecting = null },
         )
     }
 }

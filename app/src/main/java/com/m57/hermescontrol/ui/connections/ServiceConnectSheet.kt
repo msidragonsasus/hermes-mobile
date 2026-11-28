@@ -181,7 +181,7 @@ internal fun proceedLabel(
         null -> "確認中…"
         ServiceConnectPlan.GoogleAccount, ServiceConnectPlan.GoogleWorkspace -> "Googleに進む"
         ServiceConnectPlan.SlackLogin -> "Slackに進む"
-        is ServiceConnectPlan.SignIn -> if (service.id in GOOGLE_OAUTH_SERVICES) "Googleに進む" else "${service.name}に進む"
+        is ServiceConnectPlan.SignIn -> service.authSuite?.proceedLabel ?: "${service.name}に進む"
         is ServiceConnectPlan.Install -> "${service.name}に進む"
         is ServiceConnectPlan.ServerManaged, is ServiceConnectPlan.Unavailable -> null
     }
@@ -193,7 +193,7 @@ internal fun oauthConnectLabel(
     when (status) {
         ServiceConnectionState.NEEDS_ATTENTION -> "再認証する"
         ServiceConnectionState.CONNECTED -> "再接続"
-        else -> if (service.id in GOOGLE_OAUTH_SERVICES) "Googleで接続する" else "接続する"
+        else -> service.authSuite?.connectButtonLabel ?: "接続する"
     }
 
 internal fun connectNotes(
@@ -220,11 +220,8 @@ internal fun connectNotes(
             }
 
             is ServiceConnectPlan.SignIn -> {
-                if (service.id in GOOGLE_OAUTH_SERVICES) {
-                    "ブラウザでGoogleのログイン画面が開きます。1回の連携でGmail・カレンダー・Drive・ドキュメント・ToDoをまとめて使えます。"
-                } else {
-                    "ブラウザで${service.name}のログイン画面が開きます。許可した範囲だけをHermesが使います。"
-                }
+                service.authSuite?.signInNote
+                    ?: "ブラウザで${service.name}のログイン画面が開きます。許可した範囲だけをHermesが使います。"
             }
 
             is ServiceConnectPlan.Install -> {

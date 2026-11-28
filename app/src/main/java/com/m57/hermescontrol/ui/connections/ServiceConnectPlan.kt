@@ -40,7 +40,9 @@ internal fun McpServer.usesOAuth(): Boolean = auth.equals("oauth", ignoreCase = 
 
 internal fun McpCatalogEntry.usesOAuth(): Boolean = authType.equals("oauth", ignoreCase = true)
 
-internal val GOOGLE_OAUTH_SERVICES = setOf("gmail", "calendar", "drive", "docs", "tasks")
+/** Derived from [externalServices] so suite membership has a single source of truth. */
+internal val GOOGLE_OAUTH_SERVICES: Set<String> =
+    externalServices.filter { it.authSuite == AuthSuite.GoogleSuite }.mapTo(mutableSetOf()) { it.id }
 
 internal fun serviceConnectPlan(
     service: ExternalService,
@@ -50,9 +52,12 @@ internal fun serviceConnectPlan(
     googleWorkspaceReady: Boolean = false,
 ): ServiceConnectPlan {
     service.oauthServer(servers)?.let { return ServiceConnectPlan.SignIn(it) }
-    if (service.id == "gmail") return ServiceConnectPlan.GoogleAccount
-    if (service.id in GOOGLE_WORKSPACE_SERVICES && googleWorkspaceReady) return ServiceConnectPlan.GoogleWorkspace
-    if (service.id == "slack") return ServiceConnectPlan.SlackLogin
+    when (service.accountCapability) {
+        AccountCapability.GOOGLE_MULTI_ACCOUNT -> return ServiceConnectPlan.GoogleAccount
+        AccountCapability.GOOGLE_WORKSPACE_FALLBACK -> if (googleWorkspaceReady) return ServiceConnectPlan.GoogleWorkspace
+        AccountCapability.SLACK_NATIVE -> return ServiceConnectPlan.SlackLogin
+        AccountCapability.NONE -> Unit
+    }
     val matched = servers.filter(service::matches)
     val entry =
         catalog.firstOrNull { service.matches(it) && !it.installed && servers.none { s -> s.name == it.name } }

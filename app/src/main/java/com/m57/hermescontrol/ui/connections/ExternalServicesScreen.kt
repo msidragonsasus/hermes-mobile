@@ -61,11 +61,13 @@ fun ExternalServiceDetailScreen(serviceId: String) {
     val model = servicesModel()
     val state by model.state.collectAsStateWithLifecycle()
     LaunchedEffect(model, serviceId) { model.refresh() }
-    val service = externalService(serviceId)
-    if (serviceId == "gmail" && service?.oauthServer(state.servers) == null) {
+    val service = resolveExternalService(serviceId, state.servers)
+    if (service?.accountCapability == AccountCapability.GOOGLE_MULTI_ACCOUNT &&
+        service.oauthServer(state.servers) == null
+    ) {
         if (!state.hasLoaded) {
             HermesScaffold(
-                title = { Text("Gmail") },
+                title = { Text(service.name) },
                 navigationIcon = NavIcon.Back { NavigationController.goBack() },
                 drawerGesturesEnabled = false,
             ) {
@@ -95,11 +97,12 @@ private fun ExternalServiceManagementScreen(
     state: ExternalServicesState,
     model: ExternalServicesViewModel,
 ) {
+    val capability = service?.accountCapability ?: AccountCapability.NONE
     val oauthServer = service?.oauthServer(state.servers)
     val context = LocalContext.current
     val scope = AppScope.connectionKey()
     val slack =
-        if (serviceId == "slack") {
+        if (capability == AccountCapability.SLACK_NATIVE) {
             viewModel<SlackConnectionViewModel>(key = "slack-login:$scope") {
                 SlackConnectionViewModel(DashboardSlackConnectionRepository(scope))
             }
@@ -108,7 +111,7 @@ private fun ExternalServiceManagementScreen(
         }
     val slackState = slack?.state?.collectAsStateWithLifecycle()?.value
     val workspace =
-        if (serviceId in GOOGLE_WORKSPACE_SERVICES && oauthServer == null) {
+        if (capability == AccountCapability.GOOGLE_WORKSPACE_FALLBACK && oauthServer == null) {
             viewModel<GoogleWorkspaceViewModel>(key = "google-workspace:$scope") {
                 GoogleWorkspaceViewModel(DashboardGoogleWorkspaceRepository(scope))
             }
@@ -119,7 +122,7 @@ private fun ExternalServiceManagementScreen(
     LaunchedEffect(workspace) { workspace?.refresh() }
     val workspaceConnect = workspace?.let { rememberGoogleWorkspaceConnect(it) }
     val gmail =
-        if (serviceId == "gmail") {
+        if (capability == AccountCapability.GOOGLE_MULTI_ACCOUNT) {
             viewModel<GoogleConnectionViewModel>(key = "google-connection:$scope") {
                 GoogleConnectionViewModel(DashboardGoogleConnectionRepository(scope))
             }
@@ -139,7 +142,7 @@ private fun ExternalServiceManagementScreen(
     var sheetOpen by rememberSaveable(serviceId) { mutableStateOf(false) }
     var pendingSignIn by remember(serviceId) { mutableStateOf<String?>(null) }
     LaunchedEffect(sheetOpen) {
-        if (sheetOpen && oauthServer == null && serviceId != "slack") {
+        if (sheetOpen && oauthServer == null && capability != AccountCapability.SLACK_NATIVE) {
             mcp.loadServers()
             mcp.loadCatalog()
         }

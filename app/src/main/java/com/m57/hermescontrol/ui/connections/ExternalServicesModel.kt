@@ -1,5 +1,16 @@
 package com.m57.hermescontrol.ui.connections
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DesignServices
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.m57.hermescontrol.data.local.AppScope
@@ -12,6 +23,65 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+/** High-level grouping used for search and future category filters. */
+internal enum class ServiceCategory(
+    val label: String,
+) {
+    MAIL("メール"),
+    CALENDAR("カレンダー"),
+    STORAGE("ファイル"),
+    DOCS("ドキュメント"),
+    TASKS("タスク"),
+    CHAT("チャット"),
+    DEV("開発・デザイン"),
+    OTHER("その他"),
+}
+
+/**
+ * Shared authentication suite metadata for services backed by a common provider login.
+ * Adding a new suite (e.g. Microsoft 365, Atlassian) only requires adding one object here.
+ */
+internal sealed interface AuthSuite {
+    val connectButtonLabel: String
+    val proceedLabel: String
+    val suiteBenefitNote: String?
+    val signInNote: String
+
+    /** Canonical server name preferred over legacy OAuth aliases, if any. */
+    fun preferredOAuthServerName(serviceId: String): String? = null
+
+    data object GoogleSuite : AuthSuite {
+        override val connectButtonLabel = "Googleで接続する"
+        override val proceedLabel = "Googleに進む"
+        override val suiteBenefitNote =
+            "Googleアカウント連携でGmail・カレンダー・Drive・ドキュメント・ToDoをまとめて使えます。"
+        override val signInNote =
+            "ブラウザでGoogleのログイン画面が開きます。1回の連携でGmail・カレンダー・Drive・ドキュメント・ToDoをまとめて使えます。"
+
+        override fun preferredOAuthServerName(serviceId: String): String = "google-$serviceId"
+    }
+
+    data object Microsoft365 : AuthSuite {
+        override val connectButtonLabel = "Microsoftで接続する"
+        override val proceedLabel = "Microsoftに進む"
+        override val suiteBenefitNote =
+            "Microsoftアカウント連携でOutlookのメール・予定表・To Doをまとめて使えます。"
+        override val signInNote =
+            "ブラウザでMicrosoftのログイン画面が開きます。Outlookのメール・予定表・To Doの連携に使います。"
+    }
+}
+
+/**
+ * Declares whether a service has an app-native account management flow in addition to generic MCP servers.
+ * UI screens dispatch on this capability instead of hardcoding service IDs.
+ */
+internal enum class AccountCapability {
+    NONE,
+    GOOGLE_MULTI_ACCOUNT,
+    GOOGLE_WORKSPACE_FALLBACK,
+    SLACK_NATIVE,
+}
+
 /** Display metadata describes use cases, never grants or infers provider permissions. */
 internal data class ExternalService(
     val id: String,
@@ -19,79 +89,122 @@ internal data class ExternalService(
     val summary: String,
     val examples: List<String>,
     val aliases: Set<String>,
+    val category: ServiceCategory = ServiceCategory.OTHER,
+    val icon: ImageVector = Icons.Default.Hub,
+    val authSuite: AuthSuite? = null,
+    val accountCapability: AccountCapability = AccountCapability.NONE,
 )
 
 internal val externalServices =
     listOf(
         ExternalService(
-            "gmail",
-            "Gmail",
-            "メールの検索・確認・下書き",
-            listOf("大事なメールを探して要約", "受信メールを確認して返信の下書きを作成"),
-            setOf("gmail", "google-gmail", "gmail-mcp"),
+            id = "gmail",
+            name = "Gmail",
+            summary = "メールの検索・確認・下書き",
+            examples = listOf("大事なメールを探して要約", "受信メールを確認して返信の下書きを作成"),
+            aliases = setOf("gmail", "google-gmail", "gmail-mcp"),
+            category = ServiceCategory.MAIL,
+            icon = Icons.Default.Email,
+            authSuite = AuthSuite.GoogleSuite,
+            accountCapability = AccountCapability.GOOGLE_MULTI_ACCOUNT,
         ),
         ExternalService(
-            "calendar",
-            "Google カレンダー",
-            "予定を調べる・日程を整理する",
-            listOf("今週の予定を確認", "日程調整に必要な予定を調べる"),
-            setOf("calendar", "google-calendar", "gcal", "google-workspace", "google-workspace-mcp", "workspace-mcp"),
+            id = "outlook",
+            name = "Outlook",
+            summary = "メール・予定表・To Doの確認と整理",
+            examples = listOf("Outlookの受信メールを確認・要約", "予定表やMicrosoft To Doのタスクを整理"),
+            aliases = setOf("outlook", "ms-365", "ms365", "microsoft-365", "outlook-mcp"),
+            category = ServiceCategory.MAIL,
+            icon = Icons.Default.Email,
+            authSuite = AuthSuite.Microsoft365,
         ),
         ExternalService(
-            "drive",
-            "Google Drive",
-            "ファイルを探す・資料を読み解く",
-            listOf("関連する資料を検索", "文書を読んで要点を整理"),
-            setOf("drive", "google-drive", "gdrive", "google-workspace", "google-workspace-mcp", "workspace-mcp"),
+            id = "calendar",
+            name = "Google カレンダー",
+            summary = "予定を調べる・日程を整理する",
+            examples = listOf("今週の予定を確認", "日程調整に必要な予定を調べる"),
+            aliases = setOf("calendar", "google-calendar", "gcal", "google-workspace", "google-workspace-mcp", "workspace-mcp"),
+            category = ServiceCategory.CALENDAR,
+            icon = Icons.Default.CalendarMonth,
+            authSuite = AuthSuite.GoogleSuite,
+            accountCapability = AccountCapability.GOOGLE_WORKSPACE_FALLBACK,
         ),
         ExternalService(
-            "docs",
-            "Google ドキュメント",
-            "ドキュメントを読む・作成する",
-            listOf("ドキュメントの要点をまとめる", "メモをもとに議事録の下書きを作る"),
-            setOf("docs", "google-docs", "gdocs"),
+            id = "drive",
+            name = "Google Drive",
+            summary = "ファイルを探す・資料を読み解く",
+            examples = listOf("関連する資料を検索", "文書を読んで要点を整理"),
+            aliases = setOf("drive", "google-drive", "gdrive", "google-workspace", "google-workspace-mcp", "workspace-mcp"),
+            category = ServiceCategory.STORAGE,
+            icon = Icons.Default.Folder,
+            authSuite = AuthSuite.GoogleSuite,
+            accountCapability = AccountCapability.GOOGLE_WORKSPACE_FALLBACK,
         ),
         ExternalService(
-            "tasks",
-            "Google ToDo",
-            "タスクを確認・追加・整理する",
-            listOf("期限が近いタスクを確認", "打ち合わせの宿題をタスクに追加"),
-            setOf("tasks", "google-tasks", "gtasks"),
+            id = "docs",
+            name = "Google ドキュメント",
+            summary = "ドキュメントを読む・作成する",
+            examples = listOf("ドキュメントの要点をまとめる", "メモをもとに議事録の下書きを作る"),
+            aliases = setOf("docs", "google-docs", "gdocs"),
+            category = ServiceCategory.DOCS,
+            icon = Icons.Default.Description,
+            authSuite = AuthSuite.GoogleSuite,
         ),
         ExternalService(
-            "figma",
-            "Figma",
-            "デザインを確認・実装の参考にする",
-            listOf("指定したデザインの内容を確認", "画面の構成を実装の参考にする"),
-            setOf("figma", "figma-mcp"),
+            id = "tasks",
+            name = "Google ToDo",
+            summary = "タスクを確認・追加・整理する",
+            examples = listOf("期限が近いタスクを確認", "打ち合わせの宿題をタスクに追加"),
+            aliases = setOf("tasks", "google-tasks", "gtasks"),
+            category = ServiceCategory.TASKS,
+            icon = Icons.Default.Checklist,
+            authSuite = AuthSuite.GoogleSuite,
         ),
         ExternalService(
-            "slack",
-            "Slack",
-            "会話を検索・チームの情報を確認する",
-            listOf("関連する会話を探す", "チャンネルの話題を整理"),
-            setOf("slack", "slack-mcp"),
+            id = "figma",
+            name = "Figma",
+            summary = "デザインを確認・実装の参考にする",
+            examples = listOf("指定したデザインの内容を確認", "画面の構成を実装の参考にする"),
+            aliases = setOf("figma", "figma-mcp"),
+            category = ServiceCategory.DEV,
+            icon = Icons.Default.DesignServices,
         ),
         ExternalService(
-            "dropbox",
-            "Dropbox",
-            "ファイルを探す・内容を確認する",
-            listOf("必要なファイルを検索", "保存した資料の内容を確認"),
-            setOf("dropbox", "dropbox-mcp"),
+            id = "slack",
+            name = "Slack",
+            summary = "会話を検索・チームの情報を確認する",
+            examples = listOf("関連する会話を探す", "チャンネルの話題を整理"),
+            aliases = setOf("slack", "slack-mcp"),
+            category = ServiceCategory.CHAT,
+            icon = Icons.AutoMirrored.Filled.Chat,
+            accountCapability = AccountCapability.SLACK_NATIVE,
         ),
         ExternalService(
-            "github",
-            "GitHub",
-            "コード・Issue・変更内容を確認する",
-            listOf("リポジトリのコードを調べる", "Issueやプルリクエストを確認"),
-            setOf("github", "github-mcp"),
+            id = "dropbox",
+            name = "Dropbox",
+            summary = "ファイルを探す・内容を確認する",
+            examples = listOf("必要なファイルを検索", "保存した資料の内容を確認"),
+            aliases = setOf("dropbox", "dropbox-mcp"),
+            category = ServiceCategory.STORAGE,
+            icon = Icons.Default.Folder,
         ),
         ExternalService(
-            "notion",
-            "Notion",
-            "ページを探す・ナレッジを整理する",
-            listOf("関連するページを探す", "メモや議事録の要点を整理"),
-            setOf("notion", "notion-mcp"),
+            id = "github",
+            name = "GitHub",
+            summary = "コード・Issue・変更内容を確認する",
+            examples = listOf("リポジトリのコードを調べる", "Issueやプルリクエストを確認"),
+            aliases = setOf("github", "github-mcp"),
+            category = ServiceCategory.DEV,
+            icon = Icons.Default.Code,
+        ),
+        ExternalService(
+            id = "notion",
+            name = "Notion",
+            summary = "ページを探す・ナレッジを整理する",
+            examples = listOf("関連するページを探す", "メモや議事録の要点を整理"),
+            aliases = setOf("notion", "notion-mcp"),
+            category = ServiceCategory.DOCS,
+            icon = Icons.Default.Description,
         ),
     )
 
@@ -101,20 +214,51 @@ internal fun ExternalService.matches(server: McpServer): Boolean = server.name.n
 /** Catalog entries use the same explicit identity rules as configured connections. */
 internal fun ExternalService.matches(entry: McpCatalogEntry): Boolean = entry.name.normalizedServiceName() in aliases
 
-private fun String.normalizedServiceName(): String = lowercase().replace('_', '-')
-
-/** Prefer the official Google connection when an older per-service OAuth alias is also registered. */
-internal fun ExternalService.oauthServer(servers: List<McpServer>): McpServer? {
-    // Slack has its own validated login and account management API.
-    if (id == "slack") return null
-    val matched = servers.filter { matches(it) && it.usesOAuth() }
-    return matched.firstOrNull { it.isOfficialGoogleServer(id) } ?: matched.firstOrNull()
+internal fun ExternalService.matchesSearch(query: String): Boolean {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return true
+    return listOf(name, summary, category.label, examples.joinToString(" "), aliases.joinToString(" "))
+        .any { it.contains(trimmed, ignoreCase = true) }
 }
 
-private fun McpServer.isOfficialGoogleServer(serviceId: String): Boolean =
-    name.normalizedServiceName() == "google-$serviceId"
+private fun String.normalizedServiceName(): String = lowercase().replace('_', '-')
+
+/** Prefer the suite's canonical OAuth connection when an older per-service alias is also registered. */
+internal fun ExternalService.oauthServer(servers: List<McpServer>): McpServer? {
+    // Slack has its own validated login and account management API.
+    if (accountCapability == AccountCapability.SLACK_NATIVE) return null
+    val matched = servers.filter { matches(it) && it.usesOAuth() }
+    return matched.firstOrNull { isPreferredOAuthServer(it) } ?: matched.firstOrNull()
+}
+
+internal fun ExternalService.isPreferredOAuthServer(server: McpServer?): Boolean {
+    val preferred = authSuite?.preferredOAuthServerName(id) ?: return false
+    return server?.name?.normalizedServiceName() == preferred
+}
 
 internal fun externalService(id: String): ExternalService? = externalServices.find { it.id == id }
+
+/**
+ * Resolves a known catalog service or synthesizes a generic descriptor for an unregistered server,
+ * allowing future MCP connectors to open through the unified detail screen without code changes.
+ */
+internal fun resolveExternalService(
+    id: String,
+    servers: List<McpServer>,
+): ExternalService? {
+    externalService(id)?.let { return it }
+    val normalized = id.normalizedServiceName()
+    val server = servers.find { it.name.normalizedServiceName() == normalized } ?: return null
+    return ExternalService(
+        id = server.name,
+        name = actionLabel(server.name),
+        summary = "Hermesサーバー上の外部サービス接続",
+        examples = listOf("接続先が公開しているアクションを利用"),
+        aliases = setOf(server.name.normalizedServiceName()),
+        category = ServiceCategory.OTHER,
+        icon = Icons.Default.Hub,
+    )
+}
 
 internal data class ExternalServicesState(
     val loading: Boolean = true,
@@ -209,7 +353,10 @@ internal fun serviceConnectionState(
 ): ServiceConnectionState {
     if (state.loading) return ServiceConnectionState.CHECKING
     val oauthServer = service.oauthServer(state.servers)
-    if (service.id == "gmail" && oauthServer?.isOfficialGoogleServer(service.id) != true && !state.gmailError) {
+    if (service.accountCapability == AccountCapability.GOOGLE_MULTI_ACCOUNT &&
+        !service.isPreferredOAuthServer(oauthServer) &&
+        !state.gmailError
+    ) {
         val google = state.gmail
         if (google?.accounts?.any { it.state != "connected" } == true || google?.state == "reauth_required") {
             return ServiceConnectionState.NEEDS_ATTENTION
@@ -225,7 +372,9 @@ internal fun serviceConnectionState(
     }
     if (servers.any { it.enabled }) return ServiceConnectionState.CONFIGURED
     if (servers.isNotEmpty()) return ServiceConnectionState.DISABLED
-    if (state.mcpError || (service.id == "gmail" && state.gmailError)) return ServiceConnectionState.UNKNOWN
+    if (state.mcpError || (service.accountCapability == AccountCapability.GOOGLE_MULTI_ACCOUNT && state.gmailError)) {
+        return ServiceConnectionState.UNKNOWN
+    }
     return ServiceConnectionState.NOT_CONFIGURED
 }
 
