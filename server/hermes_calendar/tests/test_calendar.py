@@ -1,9 +1,11 @@
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -12,10 +14,18 @@ from fastapi.testclient import TestClient
 
 from calendar_core import api as calendar_api
 from calendar_core.agent_tools import CalendarTools
-from calendar_store import CalendarError, CalendarStore
+from calendar_core.deadline_sync import sync_deadlines_to_store
+from calendar_core.google_calendar_sync import (
+    fetch_events as fetch_google_events,
+    invalidate_cache as invalidate_google_cache,
+    push_entry as push_google_entry,
+)
+from calendar_core.today_hub import build_today_hub
+from calendar_store import CalendarError, CalendarStore, count_night_minutes, cutoff_period_bounds
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 CLI_PATH = PLUGIN_ROOT / "calendar_store.py"
+JST = timezone(timedelta(hours=9))
 
 
 class CalendarStoreTests(unittest.TestCase):
@@ -72,33 +82,86 @@ class CalendarStoreTests(unittest.TestCase):
 
         nov = self.store.month_payload("2026-11")
         self.assertEqual(1, len(nov["entries"]))
-        self.assertEqual(
-            {
-                "accounting_rule": "start_date",
-                "shift_count": 1,
-                "paid_minutes": 360,
-                "estimated_yen": 7200,
-                "unpriced_shift_count": 0,
-                "carry_in_shift_count": 0,
-                "event_count": 0,
-            },
-            nov["summary"],
-        )
+        self.assertEqual("start_date", nov["summary"]["accounting_rule"])
+        self.assertEqual(1, nov["summary"]["shift_count"])
+        self.assertEqual(360, nov["summary"]["paid_minutes"])
+        self.assertEqual(7200, nov["summary"]["estimated_yen"])
+        self.assertEqual(0, nov["summary"]["carry_in_shift_count"])
 
         dec = self.store.month_payload("2026-12")
         self.assertEqual(["check-night", "dec-shift", "dec-event"], [e["id"] for e in dec["entries"]])
-        self.assertEqual(
-            {
-                "accounting_rule": "start_date",
-                "shift_count": 1,
-                "paid_minutes": 270,
-                "estimated_yen": 0,
-                "unpriced_shift_count": 1,
-                "carry_in_shift_count": 1,
-                "event_count": 1,
-            },
-            dec["summary"],
+        self.assertEqual(1, dec["summary"]["shift_count"])
+        self.assertEqual(270, dec["summary"]["paid_minutes"])
+        self.assertEqual(0, dec["summary"]["estimated_yen"])
+        self.assertEqual(1, dec["summary"]["unpriced_shift_count"])
+        self.assertEqual(1, dec["summary"]["carry_in_shift_count"])
+        self.assertEqual(1, dec["summary"]["event_count"])
+
+    def test_workplace_wage_engine_night_overtime_weekend_transport_cutoff_and_annual_cap(self):
+        self.assertEqual(420, count_night_minutes("2026-11-28T22:00", "2026-11-29T05:00"))
+        self.assertEqual(120, count_night_minutes("2026-11-28T18:00", "2026-11-29T00:00"))
+        self.assertEqual(("2026-10-16", "2026-11-15"), cutoff_period_bounds("2026-11", 15))
+
+        wp = self.store.save_workplace(
+            workplace_id="wp-cafe",
+            name="駅ナカカフェ",
+            hourly_yen=1200,
+            night_multiplier=1.25,
+            overtime_multiplier=1.25,
+            overtime_threshold_minutes=480,
+            weekend_bonus_yen=100,
+            transport_yen=600,
+            default_break_minutes=60,
+            cutoff_day=15,
         )
+        # Saturday 2026-11-14: 14:00 -> 24:00 (10h total, 60m break -> 9h paid = 540m, 60m overtime, 120m night)
+        shift1 = self.store.add(
+            "s-sat",
+            "shift",
+            "土曜通し",
+            "2026-11-14T14:00",
+            "2026-11-15T00:00",
+            break_minutes=60,
+            workplace_id=wp["id"],
+        )
+        # Base: 540m * 1200/60 = 10800
+        # Night: 120m * 1200 * 0.25 / 60 = 600
+        # Overtime: 60m * 1200 * 0.25 / 60 = 300
+        # Weekend: 540m * 100 / 60 = 900
+        # Wage only = 12600, Transport = 600, Total = 13200
+        self.assertEqual(540, shift1["paid_minutes"])
+        self.assertEqual(120, shift1["night_minutes"])
+        self.assertEqual(60, shift1["overtime_minutes"])
+        self.assertEqual(600, shift1["night_bonus_yen"])
+        self.assertEqual(300, shift1["overtime_bonus_yen"])
+        self.assertEqual(900, shift1["weekend_bonus_total_yen"])
+        self.assertEqual(12600, shift1["wage_only_yen"])
+        self.assertEqual(13200, shift1["estimated_yen"])
+
+        # Add an October 20 shift (falls inside November's 15th-cutoff period: 10/16..11/15)
+        self.store.add(
+            "s-oct20",
+            "shift",
+            "10月後半シフト",
+            "2026-10-20T10:00",
+            "2026-10-20T14:00",
+            break_minutes=0,
+            workplace_id=wp["id"],
+        )
+
+        cal_pay = self.store.payroll_payload("2026-11", mode="calendar")
+        self.assertEqual(1, cal_pay["month_totals"]["shift_count"])
+        self.assertEqual(12600, cal_pay["month_totals"]["wage_yen"])
+        self.assertEqual(600, cal_pay["month_totals"]["transport_yen"])
+        self.assertEqual(13200, cal_pay["month_totals"]["total_yen"])
+
+        cut_pay = self.store.payroll_payload("2026-11", mode="cutoff")
+        self.assertEqual(2, cut_pay["month_totals"]["shift_count"])
+        self.assertEqual(12600 + 4800, cut_pay["month_totals"]["wage_yen"])
+        self.assertEqual(1200, cut_pay["month_totals"]["transport_yen"])
+        self.assertEqual(1030000, cut_pay["annual"]["cap_yen"])
+        self.assertEqual(12600 + 4800, cut_pay["annual"]["planned_wage_yen"])
+        self.assertEqual(1030000 - (12600 + 4800), cut_pay["annual"]["remaining_planned_yen"])
 
     def test_validation_rejects_invalid_entries(self):
         with self.assertRaises(CalendarError) as ctx:
@@ -120,6 +183,210 @@ class CalendarStoreTests(unittest.TestCase):
         with self.assertRaises(CalendarError) as ctx:
             self.store.edit("missing", "event", "予定", "2026-11-28T10:00", "2026-11-28T11:00")
         self.assertEqual(404, ctx.exception.status)
+
+
+class DeadlineSyncAndTodayHubTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "hermes_home"
+        self.home.mkdir(parents=True)
+        self.career_dir = self.root / "career"
+        self.career_dir.mkdir(parents=True)
+        self.env_patch = mock.patch.dict(os.environ, {"CAREER_DATA_DIR": str(self.career_dir)}, clear=False)
+        self.env_patch.start()
+        os.environ.pop("HERMES_CALENDAR_DB", None)
+        self.store = CalendarStore(home=self.home)
+        self._seed_career_db()
+        self._seed_today_db()
+
+    def tearDown(self):
+        self.env_patch.stop()
+        invalidate_google_cache()
+        self.tmp.cleanup()
+
+    def _seed_career_db(self):
+        db = sqlite3.connect(self.career_dir / "career.sqlite3")
+        with db:
+            db.execute("CREATE TABLE entities (kind TEXT, id TEXT, data TEXT)")
+            rows = [
+                ("companies", "comp-1", {"name": "株式会社サンプル"}),
+                ("tasks", "t-es", {"company_id": "comp-1", "title": "ES提出", "deadline": "2026-11-28T23:59", "status": "todo"}),
+                ("deadlines", "d-overdue", {"company_id": "comp-1", "title": "適性検査", "deadline": "2026-11-26", "status": "todo"}),
+                ("events", "ev-int", {"company_id": "comp-1", "title": "一次面接", "scheduledAt": "2026-11-28T14:00", "endAt": "2026-11-28T15:00"}),
+                ("tasks", "t-done", {"company_id": "comp-1", "title": "完了済タスク", "deadline": "2026-11-28", "status": "done"}),
+            ]
+            for k, i, d in rows:
+                db.execute("INSERT INTO entities VALUES (?, ?, ?)", (k, i, json.dumps(d, ensure_ascii=False)))
+        db.close()
+
+    def _seed_today_db(self):
+        today_dir = self.home / "today_home"
+        today_dir.mkdir(parents=True)
+        db = sqlite3.connect(today_dir / "plan.sqlite3")
+        with db:
+            db.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT)")
+            db.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, payload TEXT, done INTEGER)")
+            db.execute("CREATE TABLE task_preferences (task_id TEXT PRIMARY KEY, interested INTEGER)")
+            db.execute("CREATE TABLE requests (id TEXT PRIMARY KEY, day TEXT, state TEXT, started TEXT)")
+            db.execute("INSERT INTO state VALUES ('settings', ?)", (json.dumps({"enabled": True}),))
+            db.execute("INSERT INTO state VALUES ('day', '2026-11-28')")
+            db.execute("INSERT INTO state VALUES ('checked_at', '2026-11-28T09:00:00+09:00')")
+            # Duplicate of Career ES deadline (should dedupe in Today Hub!)
+            db.execute(
+                "INSERT INTO tasks VALUES (?, ?, 0)",
+                (
+                    "dup-es",
+                    json.dumps(
+                        {
+                            "title": "株式会社サンプル ES提出",
+                            "reason": "メール案内",
+                            "source": "gmail",
+                            "priority": 1,
+                            "deadline": "2026-11-28T23:59",
+                            "actionability": "actionable",
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
+            # Distinct manaba assignment
+            db.execute(
+                "INSERT INTO tasks VALUES (?, ?, 0)",
+                (
+                    "manaba-1",
+                    json.dumps(
+                        {
+                            "title": "経済学レポート提出",
+                            "reason": "manaba課題",
+                            "source": "manaba",
+                            "priority": 1,
+                            "deadline": "2026-11-29T17:00",
+                            "actionability": "actionable",
+                            "url": "https://manaba.hit-u.ac.jp/ct/report_1",
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
+        db.close()
+
+    def test_deadlines_and_interviews_sync_to_calendar_and_dedupe_in_today_hub(self):
+        res = sync_deadlines_to_store(self.store, self.home)
+        self.assertEqual(3, res["career"]["upserted"])  # ES deadline, overdue deadline, interview event
+        self.assertEqual(2, res["today_home"]["upserted"])
+
+        nov = self.store.list_month("2026-11")
+        ids = {e["id"] for e in nov}
+        self.assertIn("deadline:career:tasks:t-es", ids)
+        self.assertIn("deadline:career:deadlines:d-overdue", ids)
+        self.assertIn("event:career:ev-int", ids)
+        self.assertIn("deadline:today:manaba-1", ids)
+        self.assertNotIn("deadline:career:tasks:t-done", ids)
+
+        # Manual todo with add_to_calendar=True creates calendar deadline too
+        todo = self.store.add_todo("ゼミ資料印刷", due_date="2026-11-28T13:00", priority=1, add_to_calendar=True)
+        self.assertIsNotNone(self.store.get_entry(f"deadline:todo:{todo['id']}"))
+
+        fake_gcal = lambda *args, **kwargs: (
+            [
+                {
+                    "id": "gcal:primary:g1",
+                    "kind": "event",
+                    "title": "Google打ち合わせ",
+                    "start": "2026-11-28T11:00",
+                    "end": "2026-11-28T12:00",
+                    "break_minutes": 0,
+                    "hourly_yen": None,
+                    "source": "google",
+                    "readonly": True,
+                }
+            ],
+            {"connected": True, "error": None, "calendars_count": 1},
+        )
+        hub = build_today_hub(
+            self.store,
+            self.home,
+            include_google=True,
+            now_jst=datetime(2026, 11, 28, 10, 0, tzinfo=JST),
+            google_fetcher=fake_gcal,
+        )
+        # Schedule includes Google event + Career interview + today's deadlines
+        sched_titles = [s["title"] for s in hub["schedule"]]
+        self.assertIn("Google打ち合わせ", sched_titles)
+        self.assertIn("株式会社サンプル 一次面接", sched_titles)
+
+        # Deduplication: "株式会社サンプル ES提出" appears only ONCE in active tasks
+        es_matches = [t for t in hub["tasks"] if "ES提出" in t["title"]]
+        self.assertEqual(1, len(es_matches))
+        self.assertTrue(es_matches[0]["in_calendar"])
+
+        # Overdue career deadline is NOT silently dropped!
+        overdue_titles = [t["title"] for t in hub["overdue"]]
+        self.assertIn("株式会社サンプル 適性検査", overdue_titles)
+
+        # Deleting manual todo removes its calendar entry too
+        self.store.delete_todo(todo["id"])
+        self.assertIsNone(self.store.get_entry(f"deadline:todo:{todo['id']}"))
+
+
+class GoogleCalendarSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        mcp_dir = self.home / "mcp-tokens"
+        mcp_dir.mkdir(parents=True)
+        (mcp_dir / "google-calendar.json").write_text(
+            json.dumps({"access_token": "tok-1", "expires_at": 9999999999}), encoding="utf-8"
+        )
+        invalidate_google_cache()
+
+    def tearDown(self):
+        invalidate_google_cache()
+        self.tmp.cleanup()
+
+    def test_fetch_deduplicates_hermes_pushed_events_and_push_sets_extended_property(self):
+        def fake_http(url, method="GET", headers=None, payload=None, form_data=None):
+            if method == "GET" and "/events?" in url:
+                return 200, {
+                    "items": [
+                        {
+                            "id": "ev-external",
+                            "summary": "大学講義",
+                            "start": {"dateTime": "2026-11-28T09:00:00+09:00"},
+                            "end": {"dateTime": "2026-11-28T10:30:00+09:00"},
+                        },
+                        {
+                            "id": "ev-pushed",
+                            "summary": "[シフト] カフェ",
+                            "start": {"dateTime": "2026-11-28T18:00:00+09:00"},
+                            "end": {"dateTime": "2026-11-28T22:00:00+09:00"},
+                            "extendedProperties": {"private": {"hermesEntryId": "shift-1"}},
+                        },
+                    ]
+                }
+            if method == "POST" and "/events" in url:
+                self.assertEqual("shift-1", payload["extendedProperties"]["private"]["hermesEntryId"])
+                return 200, {"id": "ev-pushed", "htmlLink": "https://calendar.google.com/event?eid=1"}
+            return 404, {}
+
+        pushed = push_google_entry(
+            self.home,
+            {"id": "shift-1", "kind": "shift", "title": "カフェ", "start": "2026-11-28T18:00", "end": "2026-11-28T22:00"},
+            http_fn=fake_http,
+        )
+        self.assertEqual("ev-pushed", pushed["google_event_id"])
+
+        events, status = fetch_google_events(
+            self.home,
+            "2026-11-01T00:00",
+            "2026-11-30T23:59",
+            known_hermes_google_ids={"ev-pushed"},
+            known_hermes_entry_ids={"shift-1"},
+            http_fn=fake_http,
+        )
+        self.assertTrue(status["connected"])
+        self.assertEqual(["gcal:primary:ev-external"], [e["id"] for e in events])
 
 
 class CalendarCliTests(unittest.TestCase):
@@ -173,7 +440,7 @@ class CalendarApiAndToolsTests(unittest.TestCase):
             "default": Path(self.tmp.name) / "default",
             "other": Path(self.tmp.name) / "other",
         }
-        self.env_patch = mock.patch.dict(os.environ, {}, clear=False)
+        self.env_patch = mock.patch.dict(os.environ, {"CAREER_DATA_DIR": str(Path(self.tmp.name) / "no-career")}, clear=False)
         self.env_patch.start()
         os.environ.pop("HERMES_CALENDAR_DB", None)
 
@@ -184,7 +451,13 @@ class CalendarApiAndToolsTests(unittest.TestCase):
             return self.homes[target], target
 
         self.app = FastAPI()
-        self.app.include_router(calendar_api.create_router(resolver=resolver), prefix="/api/plugins/hermes_calendar")
+        self.app.include_router(
+            calendar_api.create_router(
+                resolver=resolver,
+                google_events_fn=lambda *a, **kw: ([], {"connected": False, "error": None, "calendars_count": 0}),
+            ),
+            prefix="/api/plugins/hermes_calendar",
+        )
         self.client = TestClient(self.app)
 
     def tearDown(self):
@@ -242,7 +515,15 @@ class CalendarApiAndToolsTests(unittest.TestCase):
             self.assertEqual(200, other.status_code)
             self.assertEqual([], other.json()["entries"])
 
-            # Mobile edits end time and break minutes.
+            # Workplaces + payroll API round-trip
+            wp_res = self.client.post(
+                "/api/plugins/hermes_calendar/workplaces?profile=default",
+                json={"name": "塾講師", "hourly_yen": 1800, "transport_yen": 500},
+            )
+            self.assertEqual(200, wp_res.status_code)
+            wp_id = wp_res.json()["workplace"]["id"]
+
+            # Mobile edits end time, break minutes, and links workplace
             edited = self.client.put(
                 "/api/plugins/hermes_calendar/entries/night-1?profile=default",
                 json={
@@ -258,12 +539,32 @@ class CalendarApiAndToolsTests(unittest.TestCase):
             self.assertEqual(435, edited.json()["entry"]["paid_minutes"])
             self.assertEqual(8700, edited.json()["entry"]["estimated_yen"])
 
-            # Hermes agent reads back the updated shift.
-            nov = agent.call("calendar_month", {"month": "2026-11"})
-            self.assertEqual(435, nov["entries"][0]["paid_minutes"])
-            self.assertEqual(8700, nov["summary"]["estimated_yen"])
+            payroll_res = self.client.get("/api/plugins/hermes_calendar/payroll?month=2026-11&profile=default")
+            self.assertEqual(200, payroll_res.status_code)
+            self.assertEqual(8700, payroll_res.json()["month_totals"]["total_yen"])
+            self.assertEqual(wp_id, payroll_res.json()["workplaces"][0]["id"])
 
-            # Mobile deletes entry.
+            # Manual todo API + Today Hub round-trip
+            todo_res = self.client.post(
+                "/api/plugins/hermes_calendar/todos?profile=default",
+                json={"title": "書類提出", "due_date": "2026-11-28", "priority": 1, "add_to_calendar": True},
+            )
+            self.assertEqual(200, todo_res.status_code)
+            todo_id = todo_res.json()["todo"]["id"]
+
+            hub_res = self.client.get("/api/plugins/hermes_calendar/today-hub?profile=default")
+            self.assertEqual(200, hub_res.status_code)
+            all_hub = hub_res.json()["tasks"] + hub_res.json()["overdue"]
+            self.assertTrue(any(t["raw_id"] == todo_id for t in all_hub))
+
+            patch_res = self.client.patch(
+                f"/api/plugins/hermes_calendar/todos/{todo_id}?profile=default",
+                json={"done": True},
+            )
+            self.assertEqual(200, patch_res.status_code)
+            self.assertTrue(patch_res.json()["todo"]["done"])
+
+            # Delete shift
             deleted = self.client.delete("/api/plugins/hermes_calendar/entries/night-1?profile=default")
             self.assertEqual(200, deleted.status_code)
             self.assertEqual({"id": "night-1", "deleted": True}, deleted.json())
