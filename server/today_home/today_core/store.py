@@ -179,6 +179,10 @@ class PlanStore:
             db.execute("INSERT OR REPLACE INTO state VALUES('settings_revision',?)", (json.dumps((json.loads(revision[0]) if revision else 0) + 1),))
             # A different account must never inherit the previous account's plan.
             changed = {s for s, key in (("gmail", "email"), ("manaba", "manaba_url")) if previous.get(key) != value[key]}
+            if previous.get("manaba_url") and "manaba" in changed:
+                session = self.root / "manaba-session.json"
+                if not session.is_symlink() and session.is_file():
+                    session.unlink()
             for task in db.execute("SELECT id,payload FROM tasks").fetchall():
                 if json.loads(task["payload"])["source"] in changed:
                     db.execute("DELETE FROM task_preferences WHERE task_id=?", (task["id"],))
@@ -530,6 +534,57 @@ class PlanStore:
                 context = self._read_context(db, request_id)
             return [dict(json.loads(r["payload"]), checked_at=r["checked_at"], retrieved_in_current_run=bool(request_id) and r['run_token'] == context['token'])
                     for identity in identities if (r := db.execute("SELECT payload,checked_at,run_token FROM source_cache WHERE id=?", (identity,)).fetchone())]
+
+    def task_sources(self, identity):
+        with self.db() as db:
+            db.execute("BEGIN")
+            row = db.execute("SELECT payload FROM tasks WHERE id=?", (identity,)).fetchone()
+            if not row:
+                raise PlanError("task_missing", 404)
+            task = json.loads(row[0])
+            keys = (task.get("source_id"), (task.get("eligibility") or {}).get("source_id"))
+            records = []
+            for key in dict.fromkeys(keys):
+                cached = db.execute("SELECT payload,checked_at FROM source_cache WHERE id=? AND source=?",
+                                    (key, task["source"])).fetchone()
+                if cached:
+                    records.append(dict(json.loads(cached[0]), checked_at=cached[1]))
+            settings = db.execute("SELECT value FROM state WHERE key='settings'").fetchone()
+            return task, records, json.loads(settings[0]) if settings else {}
+
+    def manaba_status(self):
+        with self.db() as db:
+            db.execute("BEGIN")
+            values = {row[0]: json.loads(row[1]) for row in
+                      db.execute("SELECT key,value FROM state WHERE key IN ('settings','coverage')")}
+            url = values.get("settings", {}).get("manaba_url", "")
+            coverage = next((item for item in values.get("coverage", []) if item["id"] == "manaba"), {})
+            path = self.root / "manaba-session.json"
+            return dict(configured=bool(url), manaba_url=url, session_saved=not path.is_symlink() and path.is_file(),
+                        coverage_state=coverage.get("state", "not_checked" if url else "not_configured"),
+                        checked_at=coverage.get("checked_at", ""))
+
+    def update_manaba_session(self, verified_file=None, expected_url=None):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            path = self.root / "manaba-session.json"
+            if verified_file is None:
+                if not path.is_symlink() and path.is_file():
+                    path.unlink()
+            else:
+                settings = db.execute("SELECT value FROM state WHERE key='settings'").fetchone()
+                if not settings or json.loads(settings[0]).get("manaba_url") != expected_url:
+                    raise PlanError("setup_changed", 409)
+                os.replace(verified_file, path)
+            row = db.execute("SELECT value FROM state WHERE key='coverage'").fetchone()
+            if row:
+                coverage = json.loads(row[0])
+                for item in coverage:
+                    if item["id"] == "manaba" and (verified_file is None or item["state"] == "auth_required"):
+                        item.update(state="checked" if verified_file is not None else "auth_required",
+                                    checked_at=self.clock().isoformat())
+                        db.execute("UPDATE state SET value=? WHERE key='coverage'", (json.dumps(coverage),))
+                        break
 
     def complete(self, identity, done):
         if type(done) is not bool:

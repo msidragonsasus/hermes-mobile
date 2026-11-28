@@ -176,6 +176,76 @@ def count_night_minutes(start: str, end: str) -> int:
     return total
 
 
+def _effective_date(value):
+    if isinstance(value, str):
+        if MONTH_PATTERN.fullmatch(value):
+            value += "-01"
+        if DATE_PATTERN.fullmatch(value):
+            try:
+                return date.fromisoformat(value).isoformat()
+            except ValueError:
+                pass
+    raise CalendarError("invalid_effective_from", "適用開始年月または日付を確認してください", 422)
+
+
+def _validated_wage_rates(rates):
+    if not isinstance(rates, list):
+        raise CalendarError("invalid_wage_rates", "時給履歴はリストで指定してください", 422)
+    result = {}
+    for item in rates:
+        if not isinstance(item, dict):
+            raise CalendarError("invalid_wage_rates", "時給履歴を確認してください", 422)
+        if not isinstance(item.get("note", ""), str):
+            raise CalendarError("invalid_note", "メモは文字列で指定してください", 422)
+        start = _effective_date(item.get("effective_from"))
+        if start in result:
+            raise CalendarError("duplicate_effective_from", "適用開始日が重複しています", 422)
+        result[start] = dict(
+            effective_from=start,
+            hourly_yen=_validate_non_negative_int(item.get("hourly_yen"), "invalid_hourly_yen", "時給", False),
+            night_multiplier=_validate_multiplier(item.get("night_multiplier"), "invalid_night_multiplier", "深夜倍率"),
+            overtime_multiplier=_validate_multiplier(item.get("overtime_multiplier"), "invalid_overtime_multiplier", "残業倍率"),
+            weekend_bonus_yen=_validate_non_negative_int(item.get("weekend_bonus_yen"), "invalid_weekend_bonus", "土日加算"),
+            transport_yen=_validate_non_negative_int(item.get("transport_yen"), "invalid_transport", "交通費"),
+            note=_clean_optional_text(item.get("note", ""), NOTE_MAX_LENGTH, "invalid_note", "メモ") or "",
+        )
+    return list(result.values())
+
+
+def _validated_break_rules(rules):
+    if not isinstance(rules, list):
+        raise CalendarError("invalid_break_rules", "休憩規則はリストで指定してください", 422)
+    result = {}
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise CalendarError("invalid_break_rules", "休憩規則を確認してください", 422)
+        minimum, minutes = rule.get("min_shift_minutes"), rule.get("break_minutes")
+        if (type(minimum) is not int or type(minutes) is not int or not 0 <= minutes < minimum
+                or minimum in result):
+            raise CalendarError("invalid_break_rules", "休憩規則の時間と重複を確認してください", 422)
+        result[minimum] = dict(min_shift_minutes=minimum, break_minutes=minutes)
+    return [result[key] for key in sorted(result)]
+
+
+def resolve_workplace_rate(workplace: dict, shift_date: str) -> dict:
+    rates = ((_effective_date(rate["effective_from"]), rate) for rate in workplace.get("wage_rates", []))
+    start, tier = max(((day, rate) for day, rate in rates if day <= shift_date[:10]),
+                      key=lambda pair: pair[0], default=(None, {}))
+    result = {"effective_from": start}
+    for key, default in (("hourly_yen", 0), ("night_multiplier", 1.25), ("overtime_multiplier", 1.25),
+                         ("weekend_bonus_yen", 0), ("transport_yen", 0)):
+        result[key] = tier[key] if tier.get(key) is not None else workplace.get(key, default)
+    return result
+
+
+def resolve_default_break_minutes(workplace: dict, shift_minutes: int) -> int:
+    if not workplace.get("break_rules"):
+        return int(workplace.get("default_break_minutes") or 0)
+    match = max((rule for rule in workplace["break_rules"] if rule["min_shift_minutes"] <= shift_minutes),
+                key=lambda rule: rule["min_shift_minutes"], default={})
+    return match.get("break_minutes", 0)
+
+
 def compute_shift_pay(entry: dict, workplace: dict | None = None) -> dict:
     """Compute paid minutes, night/overtime/weekend allowances, and transport for a shift."""
     total_minutes = duration(entry["start"], entry["end"])
@@ -197,9 +267,10 @@ def compute_shift_pay(entry: dict, workplace: dict | None = None) -> dict:
         or entry.get("transport_yen") is not None
     )
 
+    rate = resolve_workplace_rate(workplace, entry["start"]) if workplace is not None else {}
     hourly = entry.get("hourly_yen")
     if hourly is None and workplace is not None:
-        hourly = workplace.get("hourly_yen")
+        hourly = rate["hourly_yen"]
 
     result: dict = {
         "paid_minutes": paid_minutes,
@@ -223,14 +294,14 @@ def compute_shift_pay(entry: dict, workplace: dict | None = None) -> dict:
     night_mult = (
         float(entry["night_multiplier"])
         if entry.get("night_multiplier") is not None
-        else float(workplace["night_multiplier"])
+        else float(rate["night_multiplier"])
         if workplace is not None
         else 1.0
     )
     ot_mult = (
         float(entry["overtime_multiplier"])
         if entry.get("overtime_multiplier") is not None
-        else float(workplace["overtime_multiplier"])
+        else float(rate["overtime_multiplier"])
         if workplace is not None
         else 1.0
     )
@@ -238,14 +309,14 @@ def compute_shift_pay(entry: dict, workplace: dict | None = None) -> dict:
     weekend_bonus = (
         int(entry["weekend_bonus_yen"])
         if entry.get("weekend_bonus_yen") is not None
-        else int(workplace["weekend_bonus_yen"])
+        else int(rate["weekend_bonus_yen"])
         if workplace is not None
         else 0
     )
     transport = (
         int(entry["transport_yen"])
         if entry.get("transport_yen") is not None
-        else int(workplace["transport_yen"])
+        else int(rate["transport_yen"])
         if workplace is not None
         else 0
     )
@@ -352,9 +423,12 @@ def _validate_entry(
     }
 
 
-def _format_workplace_row(row: sqlite3.Row) -> dict:
+def _format_workplace_row(row: sqlite3.Row, rates: list[dict]) -> dict:
     item = dict(row)
     item["archived"] = bool(item.get("archived"))
+    item["wage_rates"] = rates
+    item["break_rules"] = json.loads(item.pop("break_rules_json"))
+    item["current_hourly_yen"] = resolve_workplace_rate(item, current_jst_date())["hourly_yen"]
     return item
 
 
@@ -417,8 +491,9 @@ def _format_row(row: sqlite3.Row, workplaces: dict[str, dict] | None = None) -> 
                 entry["weekend_bonus_total_yen"] = pay["weekend_bonus_total_yen"]
             if pay.get("effective_transport_yen"):
                 entry["effective_transport_yen"] = pay["effective_transport_yen"]
+        entry["hourly_yen_is_override"] = raw["hourly_yen"] is not None
         if entry["hourly_yen"] is None and wp is not None:
-            entry["hourly_yen"] = wp["hourly_yen"]
+            entry["hourly_yen"] = resolve_workplace_rate(wp, raw["start"])["hourly_yen"]
     return entry
 
 
@@ -528,6 +603,14 @@ class CalendarStore:
                 updated_at TEXT NOT NULL
             )"""
         )
+        if "break_rules_json" not in {row[1] for row in db.execute("PRAGMA table_info(workplaces)")}:
+            db.execute("ALTER TABLE workplaces ADD COLUMN break_rules_json TEXT NOT NULL DEFAULT '[]'")
+        db.execute("""CREATE TABLE IF NOT EXISTS workplace_wage_rates (
+            id TEXT PRIMARY KEY, workplace_id TEXT NOT NULL, effective_from TEXT NOT NULL,
+            hourly_yen INTEGER NOT NULL, night_multiplier REAL, overtime_multiplier REAL,
+            weekend_bonus_yen INTEGER, transport_yen INTEGER, note TEXT NOT NULL DEFAULT '',
+            UNIQUE(workplace_id, effective_from)
+        )""")
         db.execute(
             """CREATE TABLE IF NOT EXISTS calendar_settings (
                 key TEXT PRIMARY KEY,
@@ -555,14 +638,19 @@ class CalendarStore:
         db.row_factory = sqlite3.Row
         try:
             with db:
+                db.execute("BEGIN IMMEDIATE")
                 self._migrate(db)
                 yield db
         finally:
             db.close()
 
     def _workplaces_map(self, db: sqlite3.Connection) -> dict[str, dict]:
-        rows = db.execute("SELECT * FROM workplaces").fetchall()
-        return {row["id"]: _format_workplace_row(row) for row in rows}
+        by_workplace = {}
+        for row in db.execute("SELECT * FROM workplace_wage_rates ORDER BY workplace_id, effective_from"):
+            rate = dict(row)
+            by_workplace.setdefault(rate.pop("workplace_id"), []).append(rate)
+        return {row["id"]: _format_workplace_row(row, by_workplace.get(row["id"], []))
+                for row in db.execute("SELECT * FROM workplaces ORDER BY archived, name, id")}
 
     # --- Settings ---
     def get_settings(self) -> dict:
@@ -609,11 +697,7 @@ class CalendarStore:
     # --- Workplaces ---
     def list_workplaces(self, include_archived: bool = False) -> list[dict]:
         with self._connect() as db:
-            if include_archived:
-                rows = db.execute("SELECT * FROM workplaces ORDER BY archived, name, id").fetchall()
-            else:
-                rows = db.execute("SELECT * FROM workplaces WHERE archived = 0 ORDER BY name, id").fetchall()
-            return [_format_workplace_row(r) for r in rows]
+            return [wp for wp in self._workplaces_map(db).values() if include_archived or not wp["archived"]]
 
     def save_workplace(
         self,
@@ -629,6 +713,8 @@ class CalendarStore:
         cutoff_day: int = 0,
         color_key: str = "primary",
         archived: bool = False,
+        wage_rates: list[dict] | None = None,
+        break_rules: list[dict] | None = None,
     ) -> dict:
         clean_id = _validate_id(workplace_id) if workplace_id and workplace_id.strip() else f"wp-{uuid.uuid4().hex[:10]}"
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
@@ -640,6 +726,10 @@ class CalendarStore:
         clean_ot_thresh = _validate_non_negative_int(
             overtime_threshold_minutes, "invalid_overtime_threshold", "残業基準時間", allow_none=False
         )
+        if not 1 <= clean_ot_thresh <= 1440:
+            raise CalendarError("invalid_overtime_threshold", "残業基準は1〜1440分で指定してください", 422)
+        rates = _validated_wage_rates(wage_rates) if wage_rates is not None else None
+        rules = _validated_break_rules(break_rules) if break_rules is not None else None
         clean_weekend = _validate_non_negative_int(weekend_bonus_yen, "invalid_weekend_bonus", "土日加算", allow_none=False)
         clean_transport = _validate_non_negative_int(transport_yen, "invalid_transport", "交通費", allow_none=False)
         clean_break = _validate_non_negative_int(default_break_minutes, "invalid_break", "標準休憩", allow_none=False)
@@ -683,8 +773,17 @@ class CalendarStore:
                     now_iso,
                 ),
             )
-            row = db.execute("SELECT * FROM workplaces WHERE id = ?", (clean_id,)).fetchone()
-            return _format_workplace_row(row)
+            if rules is not None:
+                db.execute("UPDATE workplaces SET break_rules_json=? WHERE id=?", (json.dumps(rules), clean_id))
+            if rates is not None:
+                db.execute("DELETE FROM workplace_wage_rates WHERE workplace_id=?", (clean_id,))
+                db.executemany("""INSERT INTO workplace_wage_rates
+                    (id, workplace_id, effective_from, hourly_yen, night_multiplier, overtime_multiplier,
+                     weekend_bonus_yen, transport_yen, note) VALUES
+                    (:id,:workplace_id,:effective_from,:hourly_yen,:night_multiplier,:overtime_multiplier,
+                     :weekend_bonus_yen,:transport_yen,:note)""",
+                    [dict(rate, id=uuid.uuid4().hex, workplace_id=clean_id) for rate in rates])
+            return self._workplaces_map(db)[clean_id]
 
     def delete_workplace(self, workplace_id: str) -> dict:
         clean_id = _validate_id(workplace_id)
@@ -693,6 +792,7 @@ class CalendarStore:
             if used > 0:
                 db.execute("UPDATE workplaces SET archived = 1 WHERE id = ?", (clean_id,))
                 return {"id": clean_id, "deleted": False, "archived": True}
+            db.execute("DELETE FROM workplace_wage_rates WHERE workplace_id=?", (clean_id,))
             deleted = db.execute("DELETE FROM workplaces WHERE id = ?", (clean_id,))
             return {"id": clean_id, "deleted": bool(deleted.rowcount), "archived": False}
 
@@ -773,8 +873,6 @@ class CalendarStore:
             workplaces = self._workplaces_map(db)
             if data["workplace_id"] and data["workplace_id"] not in workplaces:
                 raise CalendarError("workplace_not_found", "指定された勤務先が見つかりません", 404)
-            if data["kind"] == "shift" and data["hourly_yen"] is None and data["workplace_id"]:
-                data["hourly_yen"] = workplaces[data["workplace_id"]]["hourly_yen"]
 
             cols = (
                 "id",
@@ -848,8 +946,6 @@ class CalendarStore:
             existing = db.execute("SELECT * FROM entries WHERE id = ?", (data["id"],)).fetchone()
             if not existing:
                 raise CalendarError("entry_not_found", "指定された予定がありません", 404)
-            if data["kind"] == "shift" and data["hourly_yen"] is None and data["workplace_id"]:
-                data["hourly_yen"] = workplaces[data["workplace_id"]]["hourly_yen"]
             eff_completed = data["completed"] if completed is not None else existing["completed"]
             db.execute(
                 """UPDATE entries SET kind=?, title=?, start=?, end=?,

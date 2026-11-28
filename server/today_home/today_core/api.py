@@ -1,9 +1,15 @@
+import json
+import os
 import re
+import tempfile
+from pathlib import Path
 import threading
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, StrictBool
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
+
+from . import sources
 
 from .runtime import synthesize
 from .store import PlanError, PlanStore
@@ -65,7 +71,67 @@ class Completion(BaseModel):
     done: StrictBool
 
 
-def create_router(resolver=resolve_home, model=synthesize, launch=None):
+class ManabaCookie(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    name: str = Field(min_length=1, max_length=256, pattern=r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
+    value: str = Field(max_length=4096)
+    domain: str | None = Field(None, max_length=253)
+    path: str = Field("/", max_length=1024)
+    secure: StrictBool = True
+    http_only: StrictBool = False
+    expires: float = -1
+    same_site: str = Field("Lax", max_length=6)
+
+
+class ManabaSession(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str = Field(max_length=2048)
+    cookies: list[ManabaCookie] = Field(min_length=1, max_length=100)
+
+
+def save_manaba_session(store, payload, verifier):
+    url = store.settings()["manaba_url"]
+    if not url:
+        raise PlanError("setup_required", 409)
+    try:
+        body = ManabaSession.model_validate(payload)
+        origin, supplied = urlsplit(url), urlsplit(body.url)
+        if supplied.scheme != "https" or supplied.netloc != origin.netloc:
+            raise ValueError()
+        host = origin.hostname
+        cookies = []
+        for cookie in body.cookies:
+            domain = cookie.domain.lower() if cookie.domain is not None else host
+            bare = domain.removeprefix(".")
+            if (not bare or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*", bare)
+                    or not (host == bare or host.endswith("." + bare) or bare.endswith("." + host))
+                    or not cookie.path.startswith("/") or any(ord(c) < 32 for c in cookie.value + cookie.path)):
+                raise ValueError()
+            same_site = cookie.same_site.capitalize()
+            if same_site not in {"Strict", "Lax", "None"}:
+                raise ValueError()
+            cookies.append(dict(name=cookie.name, value=cookie.value, domain=domain, path=cookie.path,
+                                secure=cookie.secure, httpOnly=cookie.http_only, expires=cookie.expires, sameSite=same_site))
+    except (ValidationError, ValueError):
+        raise PlanError("invalid_manaba_session") from None
+    fd, filename = tempfile.mkstemp(dir=store.root, prefix=".manaba-", suffix=".json")
+    path = Path(filename)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            json.dump(dict(cookies=cookies, origins=[]), output)
+        try:
+            count = verifier(path, url)
+            if type(count) is not int or count < 0:
+                raise ValueError()
+        except Exception:
+            raise PlanError("manaba_login_not_confirmed", 422) from None
+        store.update_manaba_session(path, url)
+        return dict(ok=True, session_saved=True, assignment_count=count)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def create_router(resolver=resolve_home, model=synthesize, launch=None, manaba_verifier=sources.verify_manaba_session):
     router = APIRouter(dependencies=[Depends(require_session)])
 
     def invoke(profile, action):
@@ -105,6 +171,26 @@ def create_router(resolver=resolve_home, model=synthesize, launch=None):
                     threading.Thread(target=run, args=(store, home, name, body.request_id), daemon=True).start()
             return store.snapshot()
         return invoke(profile, start)
+
+    @router.get("/tasks/{identity}/source")
+    def task_source(identity: str, profile: str | None = None):
+        return invoke(profile, lambda store, home, name: sources.task_source_detail(home, store, identity))
+
+    @router.get("/manaba/status")
+    def manaba_status(profile: str | None = None):
+        return invoke(profile, lambda store, home, name: store.manaba_status())
+
+    @router.post("/manaba/session")
+    def save_session(body: object = Body(...), profile: str | None = None):
+        # Validate inside invoke to keep cookie values out of validation diagnostics.
+        return invoke(profile, lambda store, home, name: save_manaba_session(store, body, manaba_verifier))
+
+    @router.delete("/manaba/session")
+    def delete_session(profile: str | None = None):
+        def remove(store, home, name):
+            store.update_manaba_session()
+            return dict(ok=True, session_saved=False)
+        return invoke(profile, remove)
 
     @router.put("/tasks/{identity}/interest")
     def interest(identity: str, body: Interest, profile: str | None = None):

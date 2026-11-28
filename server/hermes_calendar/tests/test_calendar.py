@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -21,7 +22,7 @@ from calendar_core.google_calendar_sync import (
     push_entry as push_google_entry,
 )
 from calendar_core.today_hub import build_today_hub
-from calendar_store import CalendarError, CalendarStore, count_night_minutes, cutoff_period_bounds
+from calendar_store import CalendarError, CalendarStore, count_night_minutes, cutoff_period_bounds, resolve_default_break_minutes
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 CLI_PATH = PLUGIN_ROOT / "calendar_store.py"
@@ -162,6 +163,77 @@ class CalendarStoreTests(unittest.TestCase):
         self.assertEqual(1030000, cut_pay["annual"]["cap_yen"])
         self.assertEqual(12600 + 4800, cut_pay["annual"]["planned_wage_yen"])
         self.assertEqual(1030000 - (12600 + 4800), cut_pay["annual"]["remaining_planned_yen"])
+
+    def test_old_database_migrates_without_reinterpreting_saved_shift_wages(self):
+        self.store.save_workplace("old", "Old", 1100)
+        self.store.add("old-shift", "shift", "Old", "2026-04-01T10:00", "2026-04-01T11:00",
+                       workplace_id="old", hourly_yen=1100)
+        # Recreate the prior schema in this disposable database.
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.execute("DROP TABLE workplace_wage_rates")
+            db.execute("ALTER TABLE workplaces DROP COLUMN break_rules_json")
+        upgraded = CalendarStore(self.db_path)
+        self.assertEqual([], upgraded.list_workplaces()[0]["break_rules"])
+        upgraded.save_workplace("old", "Old", 1100, wage_rates=[dict(effective_from="2026-04", hourly_yen=1400)])
+        row = upgraded.get_entry("old-shift")
+        self.assertTrue(row["hourly_yen_is_override"])
+        self.assertEqual(1100, row["estimated_yen"])
+
+    def test_rate_history_recalculates_only_inherited_shifts_and_annual_pay(self):
+        self.store.save_workplace("a", "A", 1100)
+        for key, day in (("before", "2026-03-31"), ("first", "2026-04-01"), ("second", "2026-10-12"),
+                         ("override", "2026-10-13")):
+            self.store.add(key, "shift", key, day + "T10:00", day + "T11:00",
+                           workplace_id="a", hourly_yen=1500 if key == "override" else None)
+        rates = [dict(effective_from="2026-10-12", hourly_yen=1300, transport_yen=0),
+                 dict(effective_from="2026-04", hourly_yen=1250)]
+        with mock.patch("calendar_store.current_jst_date", return_value="2026-10-11"):
+            wp = self.store.save_workplace("a", "A", 1100, wage_rates=rates, transport_yen=50)
+        self.assertEqual(1250, wp["current_hourly_yen"])
+        self.assertEqual(1100, wp["hourly_yen"])
+        self.assertEqual(["2026-04-01", "2026-10-12"], [r["effective_from"] for r in wp["wage_rates"]])
+        self.assertEqual(wp["wage_rates"], self.store.save_workplace("a", "A", 1100, transport_yen=50)["wage_rates"])
+        self.assertEqual([1100, 1250, 1300, 1500], [self.store.get_entry(k)["hourly_yen"]
+                                                    for k in ("before", "first", "second", "override")])
+        self.assertTrue(self.store.get_entry("override")["hourly_yen_is_override"])
+        self.assertFalse(self.store.get_entry("second")["hourly_yen_is_override"])
+        annual = self.store.payroll_payload("2026-10")["annual"]
+        self.assertEqual(5150, annual["planned_wage_yen"])
+        self.assertEqual(5250, annual["planned_total_yen"])
+        self.store.edit("override", "shift", "edit", "2026-10-13T10:00", "2026-10-13T11:00", workplace_id="a")
+        with closing(sqlite3.connect(self.db_path)) as db:
+            self.assertEqual([(None,)] * 4, db.execute("SELECT hourly_yen FROM entries").fetchall())
+        self.store.save_workplace("a", "A", 1100, wage_rates=[])
+        self.assertEqual(4400, self.store.payroll_payload("2026-10")["annual"]["planned_wage_yen"])
+
+    def test_tiered_breaks_and_minute_precision_overtime(self):
+        rules = [dict(min_shift_minutes=480, break_minutes=60), dict(min_shift_minutes=360, break_minutes=45)]
+        wp = self.store.save_workplace("a", "A", 1200, overtime_threshold_minutes=450, break_rules=rules)
+        self.assertEqual([0, 45, 60], [resolve_default_break_minutes(wp, minutes) for minutes in (240, 390, 540)])
+        self.assertEqual(45, resolve_default_break_minutes(wp, 360))
+        self.assertEqual(60, resolve_default_break_minutes(wp, 480))
+        self.assertEqual(sorted(rules, key=lambda r: r["min_shift_minutes"]), wp["break_rules"])
+        shift = self.store.add(None, "shift", "A", "2026-04-01T09:00", "2026-04-01T17:00", workplace_id="a")
+        self.assertEqual(30, shift["overtime_minutes"])
+        self.assertEqual(150, shift["overtime_bonus_yen"])
+        self.assertEqual(wp["break_rules"], self.store.save_workplace("a", "A", 1200)["break_rules"])
+        wp = self.store.save_workplace("a", "A", 1200, break_rules=[], default_break_minutes=10)
+        self.assertEqual(10, resolve_default_break_minutes(wp, 240))
+
+    def test_invalid_rates_and_breaks_leave_saved_history_intact(self):
+        rate = dict(effective_from="2026-04", hourly_yen=1250)
+        rule = dict(min_shift_minutes=360, break_minutes=45)
+        wp = self.store.save_workplace("a", "A", 1100, wage_rates=[rate], break_rules=[rule])
+        bad_rates = [[rate, dict(rate, effective_from="2026-04-01")], [dict(rate, effective_from="2026-02-30")],
+                     [dict(rate, hourly_yen=True)], [dict(rate, night_multiplier=0.9)], [dict(rate, transport_yen=-1)]]
+        patches = ([dict(wage_rates=value) for value in bad_rates] +
+                   [dict(break_rules=[rule, rule]), dict(break_rules=[dict(rule, break_minutes=360)]),
+                    dict(overtime_threshold_minutes=0), dict(overtime_threshold_minutes=1441)])
+        for patch in patches:
+            with self.subTest(patch=patch), self.assertRaises(CalendarError) as error:
+                self.store.save_workplace("a", "A", 2000, **patch)
+            self.assertEqual(422, error.exception.status)
+        self.assertEqual(wp, self.store.list_workplaces()[0])
 
     def test_validation_rejects_invalid_entries(self):
         with self.assertRaises(CalendarError) as ctx:

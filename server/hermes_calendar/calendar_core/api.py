@@ -112,6 +112,8 @@ class WorkplaceUpsert(BaseModel):
     cutoff_day: StrictInt = 0
     color_key: str = "primary"
     archived: StrictBool = False
+    wage_rates: list[dict] | None = None
+    break_rules: list[dict] | None = None
 
 
 class SettingsPatch(BaseModel):
@@ -354,6 +356,8 @@ def create_router(
                     cutoff_day=body.cutoff_day,
                     color_key=body.color_key,
                     archived=body.archived,
+                    wage_rates=body.wage_rates,
+                    break_rules=body.break_rules,
                 )
             },
         )
@@ -376,6 +380,8 @@ def create_router(
                     cutoff_day=body.cutoff_day,
                     color_key=body.color_key,
                     archived=body.archived,
+                    wage_rates=body.wage_rates,
+                    break_rules=body.break_rules,
                 )
             },
         )

@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import time
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -52,7 +53,7 @@ def search_mail(home, settings, query, maximum=20):
     return dict(messages=messages[:maximum], query=query, scope="query", has_more=more or len(messages) >= maximum), "partial" if len(messages) >= maximum or more else "checked"
 
 
-def read_mail(home, settings, message):
+def read_mail(home, settings, message, *, full_text=False):
     identity = mail_account(home, settings)
     from career_core.google_connected_accounts import read_account
     full = read_account(home, dict(account_id=identity, action="get", message_id=message))["result"]
@@ -60,7 +61,92 @@ def read_mail(home, settings, message):
     title = full.get("subject", "メール") if isinstance(full, dict) else "メール"
     return dict(id=f"gmail:{identity}:{message}", source="gmail", title=str(title)[:150],
                 url=f"https://mail.google.com/mail/u/?authuser={quote(settings['email'])}#all/{quote(message)}",
-                text=text[:20000]), "partial" if len(text) > 20000 else "updated"
+                text=text if full_text else text[:20000]), "partial" if len(text) > 20000 else "updated"
+
+
+class _MailText(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+        self.hidden = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"style", "script", "head"}:
+            self.hidden += 1
+        if tag in {"br", "p", "div", "li", "tr"}:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in {"style", "script", "head"} and self.hidden:
+            self.hidden -= 1
+        if tag in {"p", "div", "li", "tr"}:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def _mail_fields(record):
+    try:
+        mail = json.loads(record.get("text", ""))
+    except (ValueError, TypeError):
+        mail = {}
+    if not isinstance(mail, dict):
+        mail = {}
+
+    def field(*keys):
+        for key in keys:
+            value = mail.get(key)
+            if isinstance(value, list):
+                value = ", ".join(item for item in value if isinstance(item, str))
+            if isinstance(value, (int, str)) and str(value).strip():
+                return str(value).strip()
+        return ""
+
+    body = field("text_plain", "body", "text")
+    html = field("html") if not body else ""
+    if html or re.search(r"<(?:html|body|p|div|br|table)\b", body, re.I):
+        parser = _MailText()
+        parser.feed(html or body)
+        parser.close()
+        body = "\n".join(line.strip() for line in "".join(parser.parts).splitlines() if line.strip())
+    return {"subject": field("subject"), "from": field("from", "sender"), "to": field("to"),
+            "date": field("date", "internalDate"), "snippet": field("snippet"), "body": body}
+
+
+def task_source_detail(home, store, identity):
+    task, records, settings = store.task_sources(identity)
+    proof = task.get("eligibility") or {}
+    record = next(iter(records), {})
+    detail = dict(task_id=identity, source=task["source"], title=record.get("title") or task.get("source_title", ""),
+                  subject="", to="", date="", snippet="", body="", reason=task.get("reason", ""),
+                  quote=proof.get("quote", ""), url=record.get("url") or task.get("url", ""),
+                  checked_at=record.get("checked_at") or task.get("source_checked_at", ""))
+    detail["from"] = ""
+    if task["source"] != "gmail":
+        detail["body"] = record.get("text", "")
+        return detail
+
+    fields = _mail_fields(record)
+    if not fields["body"] or record.get("truncated") or len(record.get("text", "")) >= 20000:
+        identity_parts = (record.get("id") or task.get("source_id", "")).split(":", 2)
+        message_id = identity_parts[2] if len(identity_parts) == 3 and identity_parts[0] == "gmail" else ""
+        if not message_id:
+            link = urlsplit(detail["url"])
+            if link.hostname == "mail.google.com":
+                message_id = (link.fragment or link.path).rsplit("/", 1)[-1]
+        if re.fullmatch("[a-fA-F0-9]{1,100}", message_id):
+            try:
+                live, _ = read_mail(home, settings, message_id, full_text=True)
+                if len(identity_parts) < 3 or live["id"] == ":".join(identity_parts):
+                    fields.update({key: value for key, value in _mail_fields(live).items() if value})
+                    detail["checked_at"] = store.clock().isoformat()
+            except Exception:
+                pass  # Cached evidence remains available offline.
+    detail.update(fields)
+    detail["subject"] = fields["subject"] or detail["title"]
+    return detail
 
 
 def manaba_read_url(value, root):
@@ -69,6 +155,13 @@ def manaba_read_url(value, root):
     return (parsed.scheme == "https" and parsed.netloc == origin.netloc and not parsed.query
             and not parsed.fragment and not parsed.username and (parsed.path == origin.path or
                 bool(re.fullmatch(ASSIGNMENT + r"|home_library_(?:query|report|survey)", name))))
+
+
+def verify_manaba_session(state_path, manaba_url):
+    records, state = _read_manaba_list(state_path, manaba_url, verify_only=True)
+    if state != "verified":
+        raise PlanError("manaba_login_not_confirmed", 422)
+    return records
 
 
 def manaba(home, settings):
@@ -80,6 +173,10 @@ def manaba(home, settings):
         return [], "auth_required"
     if os.name != "nt" and state.stat().st_mode & 0o077:
         return [], "auth_required"
+    return _read_manaba_list(state, url)
+
+
+def _read_manaba_list(state, url, *, verify_only=False):
     from playwright.sync_api import sync_playwright
     def allowed(value):
         return manaba_read_url(value, url)
@@ -95,8 +192,19 @@ def manaba(home, settings):
                                           service_workers="block")
             # Read only the consolidated list. Opening a timed quiz itself can
             # start an attempt, so assignment/detail links are never followed.
-            context.route("**/*", lambda route: route.continue_() if route.request.method == "GET" and
-                          route.request.resource_type == "document" and route.request.url == assignments else route.abort())
+            def read_list_only(route):
+                if (route.request.method != "GET" or route.request.resource_type != "document"
+                        or route.request.url != assignments):
+                    return route.abort()
+                # route.continue_ can follow redirects before another route handler runs.
+                try:
+                    response = route.fetch(max_redirects=0, timeout=20000)
+                except Exception:
+                    return route.fulfill(status=503, body="")
+                if 300 <= response.status < 400:
+                    return route.fulfill(status=403, body="")
+                return route.fulfill(response=response)
+            context.route("**/*", read_list_only)
             page = context.new_page()
             while queue and len(visited) < 20 and time.monotonic() < end:
                 target = queue.pop(0)
@@ -108,10 +216,16 @@ def manaba(home, settings):
                         or page.locator('input[type="password"]').count()):
                     return records, "partial" if records else "auth_required"
                 text = page.locator("body").inner_text(timeout=5000)
-                if not text.strip() or "manaba" not in (page.title() + text).lower():
+                if not text.strip() or (not verify_only and "manaba" not in (page.title() + text).lower()):
                     return records, "partial" if records else "auth_required"
                 if not re.search(r"未提出(?:の)?課題", text):
                     return [], "partial"
+                if verify_only:
+                    rows = page.locator("tr").evaluate_all(
+                        "rows => rows.map(row => Array.from(row.querySelectorAll('a[href]'), a => a.href))")
+                    count = sum(any(allowed(link) and re.fullmatch(ASSIGNMENT, urlsplit(link).path.rsplit("/", 1)[-1])
+                                    for link in links) for links in rows)
+                    return count, "verified"
                 records.append(dict(id="manaba:list:" + hashlib.sha256(target.encode()).hexdigest()[:32], source="manaba",
                                     title="未提出課題一覧", url=target, text=text[:30000]))
                 partial = partial or len(text) > 30000
