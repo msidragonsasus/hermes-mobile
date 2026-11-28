@@ -207,7 +207,58 @@ def read_career_items(home: Path) -> tuple[list[dict], list[dict]]:
     return calendar_entries, hub_deadlines
 
 
-def read_today_home_state(home: Path) -> dict:
+ACTIONABLE_KINDS = {"confirmed_obligation", "user_application", "user_goal", "coursework"}
+
+
+def _decode_state_value(raw: str | None, default):
+    if raw is None:
+        return default
+    try:
+        return json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return raw
+
+
+def _is_today_deadline_expired(due: str | None, current: datetime) -> bool:
+    if not isinstance(due, str) or not due.strip():
+        return False
+    s = due.strip()
+    try:
+        parsed = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if "T" not in s:
+        return parsed.date() < current.astimezone(JST).date()
+    dt = parsed.astimezone(JST) if parsed.tzinfo else parsed.replace(tzinfo=JST)
+    return dt < current.astimezone(JST)
+
+
+def _today_review_reason(task: dict, current: datetime, interested: bool | None) -> str | None:
+    if interested is False:
+        return "dismissed"
+    eligibility = task.get("eligibility") if isinstance(task.get("eligibility"), dict) else None
+    expired = _is_today_deadline_expired(task.get("deadline"), current)
+    if not eligibility:
+        if interested is True:
+            return "expired" if expired else None
+        if task.get("actionability") == "actionable":
+            return None
+        return "unclassified"
+    kind = eligibility.get("kind")
+    if kind not in ACTIONABLE_KINDS and interested is not True:
+        return "expired" if expired else "optional" if kind == "optional" else "unknown_relevance"
+    if eligibility.get("user_intent") != "confirmed" and interested is not True:
+        return "interest_unconfirmed"
+    if expired and eligibility.get("deadline_policy") != "remains_actionable":
+        return "expired"
+    if eligibility.get("action_status") == "unknown" and interested is True:
+        return None
+    if eligibility.get("action_status") != "pending":
+        return "status_unknown" if eligibility.get("action_status") == "unknown" else "closed"
+    return None
+
+
+def read_today_home_state(home: Path, now_jst: datetime | None = None) -> dict:
     """Read today_home/plan.sqlite3 (read-only) to extract actionable tasks, review tasks, and metadata."""
     db_path = resolve_today_db(home)
     empty = {
@@ -229,6 +280,7 @@ def read_today_home_state(home: Path) -> dict:
     except sqlite3.Error:
         return empty
 
+    current = now_jst or datetime.now(JST)
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         if "state" not in tables or "tasks" not in tables:
@@ -237,18 +289,27 @@ def read_today_home_state(home: Path) -> dict:
         state_map: dict[str, str] = {
             r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM state").fetchall()
         }
-        settings = json.loads(state_map.get("settings") or "{}") if state_map.get("settings") else {}
-        coverage = json.loads(state_map.get("coverage") or "[]") if state_map.get("coverage") else []
-        prefs: dict[str, int] = {}
+        settings = _decode_state_value(state_map.get("settings"), {})
+        if not isinstance(settings, dict):
+            settings = {}
+        coverage = _decode_state_value(state_map.get("coverage"), [])
+        if not isinstance(coverage, list):
+            coverage = []
+        day_val = _decode_state_value(state_map.get("day"), "")
+        checked_at_val = _decode_state_value(state_map.get("checked_at"), "")
+        day_str = str(day_val).strip() if day_val is not None else ""
+        checked_at_str = str(checked_at_val).strip() if checked_at_val is not None else ""
+
+        prefs: dict[str, bool] = {}
         if "task_preferences" in tables:
             prefs = {
-                r["task_id"]: int(r["interested"])
+                r["task_id"]: bool(r["interested"])
                 for r in conn.execute("SELECT task_id, interested FROM task_preferences").fetchall()
             }
 
         req_state = "idle"
         if "requests" in tables:
-            last_req = conn.execute("SELECT state FROM requests ORDER BY started DESC LIMIT 1").fetchone()
+            last_req = conn.execute("SELECT state FROM requests ORDER BY rowid DESC LIMIT 1").fetchone()
             if last_req:
                 req_state = str(last_req["state"] or "idle")
 
@@ -267,23 +328,12 @@ def read_today_home_state(home: Path) -> dict:
                 continue
             task_id = str(row["id"])
             done = bool(row["done"])
-            pref = prefs.get(task_id)
-            if pref == 0:
-                continue  # dismissed
+            interested = prefs.get(task_id)
+            reason = _today_review_reason(task, current, interested)
+            if reason == "dismissed":
+                continue
 
-            elig = task.get("eligibility") if isinstance(task.get("eligibility"), dict) else None
-            is_actionable = False
-            if pref == 1:
-                is_actionable = True
-            elif elig:
-                is_actionable = (
-                    elig.get("kind") in ("confirmed_obligation", "user_application", "user_goal", "coursework")
-                    and elig.get("user_intent") == "confirmed"
-                    and elig.get("action_status") == "pending"
-                )
-            elif task.get("actionability") == "actionable":
-                is_actionable = True
-
+            is_actionable = reason is None
             record = {
                 "id": task_id,
                 "title": str(task.get("title") or "").strip(),
@@ -296,6 +346,7 @@ def read_today_home_state(home: Path) -> dict:
                 "done": done,
                 "stale": bool(task.get("stale")),
                 "actionable": is_actionable,
+                "review_reason": reason,
             }
             if not record["title"]:
                 continue
@@ -325,11 +376,11 @@ def read_today_home_state(home: Path) -> dict:
         return {
             "available": True,
             "enabled": bool(settings.get("enabled")),
-            "day": state_map.get("day", ""),
-            "plan_day": state_map.get("day", ""),
-            "checked_at": state_map.get("checked_at", ""),
+            "day": day_str,
+            "plan_day": day_str,
+            "checked_at": checked_at_str,
             "state": req_state,
-            "coverage": coverage if isinstance(coverage, list) else [],
+            "coverage": coverage,
             "actionable_tasks": actionable,
             "review_tasks": review,
             "calendar_entries": cal_entries,
@@ -340,7 +391,12 @@ def read_today_home_state(home: Path) -> dict:
         conn.close()
 
 
-def sync_deadlines_to_store(store: CalendarStore, home: Path, settings: dict | None = None) -> dict:
+def sync_deadlines_to_store(
+    store: CalendarStore,
+    home: Path,
+    settings: dict | None = None,
+    now_jst: datetime | None = None,
+) -> dict:
     """Sync open Career deadlines/interviews and Today Home actionable deadlines into CalendarStore."""
     cfg = settings or store.get_settings()
     career_res = {"source": "career", "upserted": 0, "removed": 0}
@@ -353,7 +409,7 @@ def sync_deadlines_to_store(store: CalendarStore, home: Path, settings: dict | N
         career_res = store.reconcile_source_entries("career", [])
 
     if cfg.get("deadline_sync_today", True):
-        today_state = read_today_home_state(home)
+        today_state = read_today_home_state(home, now_jst=now_jst)
         today_res = store.reconcile_source_entries("today_home", today_state["calendar_entries"])
     else:
         today_res = store.reconcile_source_entries("today_home", [])

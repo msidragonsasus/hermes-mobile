@@ -73,6 +73,7 @@ internal fun TodayPlanPanel(
     additionalTimeline: List<HomeTimelineItem>,
     onConfigure: () -> Unit,
     onReload: () -> Unit,
+    onAfterChange: () -> Unit = {},
 ) {
     val coroutine = rememberCoroutineScope()
     Column(Modifier.testTag("today_plan")) {
@@ -87,16 +88,31 @@ internal fun TodayPlanPanel(
             showFocus = showFocus,
             offline = offline,
             additionalTimeline = additionalTimeline,
-            onRefresh = { coroutine.launch { state.refresh() } },
+            onRefresh = {
+                coroutine.launch {
+                    state.refresh()
+                    onAfterChange()
+                }
+            },
             onConfigure = onConfigure,
             onReload = onReload,
-            onChange = { task, change -> coroutine.launch { state.write(task, change) } },
+            onChange = { task, change ->
+                coroutine.launch {
+                    state.write(task, change)
+                    onAfterChange()
+                }
+            },
             cacheWriteFailed = state.cacheWriteFailed,
             profile = AppScope.PROFILE,
             pending = state.pending,
             failures = state.failures,
             recent = state.recent,
-            onRetry = { coroutine.launch { state.retry(it) } },
+            onRetry = {
+                coroutine.launch {
+                    state.retry(it)
+                    onAfterChange()
+                }
+            },
             now = now,
         )
     }

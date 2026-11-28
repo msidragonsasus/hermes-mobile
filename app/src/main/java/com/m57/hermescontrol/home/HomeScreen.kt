@@ -213,6 +213,16 @@ fun HomeScreen() {
             subagentCount = workState.subagents.size,
             onOpenWork = { NavigationController.navigateTo(WorkScreen) },
             today = { focusOccupied, timeline ->
+                val todayBlocked =
+                    epoch % 2L != 0L || linkState == LinkState.AUTH_REQUIRED ||
+                        today.failure in
+                        setOf(HomeFailure.AuthRequired, HomeFailure.NotGated, HomeFailure.ProfileUnavailable)
+                val syncAfterTodayChange: () -> Unit = {
+                    coroutine.launch {
+                        todayHub.load(true)
+                        calendar.load(calendarVisible)
+                    }
+                }
                 com.m57.hermescontrol.calendar.TodayHubHomeBlock(
                     hubSource = todayHub,
                     todayPlan = today,
@@ -220,22 +230,24 @@ fun HomeScreen() {
                     calendarFailure = calendar.failure,
                     calendarVisible = calendarVisible,
                     now = now,
+                    blockedByAuth = todayBlocked,
+                    offline = linkState == LinkState.OFFLINE,
                     onOpenCalendar = openCalendar,
                     onOpenPayroll = openPayroll,
+                    onConfigureToday = { showSettingsSheet = true },
+                    onTodayPlanMutated = syncAfterTodayChange,
                     todayPlanFallback = {
                         TodayPlanPanel(
                             state = today,
                             now = now,
-                            blockedByAuth =
-                                epoch % 2L != 0L || linkState == LinkState.AUTH_REQUIRED ||
-                                    today.failure in
-                                    setOf(HomeFailure.AuthRequired, HomeFailure.NotGated, HomeFailure.ProfileUnavailable),
+                            blockedByAuth = todayBlocked,
                             failureCovered = notice?.coversToday == true,
                             showFocus = !focusOccupied && todayHub.hub == null,
                             offline = linkState == LinkState.OFFLINE,
                             additionalTimeline = if (todayHub.hub == null) timeline else emptyList(),
                             onConfigure = { showSettingsSheet = true },
                             onReload = retry,
+                            onAfterChange = syncAfterTodayChange,
                         )
                     },
                 )

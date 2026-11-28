@@ -56,7 +56,7 @@ def build_today_hub(
     settings = store.get_settings()
 
     # Ensure deadlines are freshly reflected in calendar
-    sync_deadlines_to_store(store, home, settings)
+    sync_deadlines_to_store(store, home, settings, now_jst=now)
 
     day_lower = f"{today_str}T00:00"
     day_upper = f"{today_str}T23:59"
@@ -85,7 +85,7 @@ def build_today_hub(
 
     # 2. Gather tasks across manual_todos, today_home, and career (with deduplication!)
     manual_todos = store.list_todos()
-    today_state = read_today_home_state(home)
+    today_state = read_today_home_state(home, now_jst=now)
     _, career_deadlines = read_career_items(home)
 
     active_tasks: list[dict] = []

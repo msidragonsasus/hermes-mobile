@@ -1,10 +1,14 @@
 package com.m57.hermescontrol.calendar
 
+import com.m57.hermescontrol.home.TODAY_ACTIONABLE
+import com.m57.hermescontrol.home.TodayPlan
+import com.m57.hermescontrol.home.TodayTask
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -299,5 +303,114 @@ class CalendarModelsTest {
             )
         assertEquals("締切（終日）", formatTimeRangeForDate(entry, LocalDate.of(2026, 11, 29)))
         assertEquals("就活締切", entry.sourceLabelJa())
+    }
+
+    @Test
+    fun mergesLiveTodayPlanMailManabaTasksAndOpenReviewCandidatesIntoHub() {
+        val now = Instant.parse("2026-11-28T03:00:00Z") // 2026-11-28 12:00 JST
+        val today = LocalDate.of(2026, 11, 28)
+        val hub =
+            TodayHubResponse(
+                today = "2026-11-28",
+                tasks =
+                    listOf(
+                        TodayHubTask(
+                            id = "career:tasks:es1",
+                            rawId = "es1",
+                            title = "株式会社テスト ES提出",
+                            source = "career",
+                            sourceLabel = "就活",
+                            deadline = "2026-11-28T23:59",
+                            priority = 1,
+                            inCalendar = true,
+                        ),
+                    ),
+            )
+        val plan =
+            TodayPlan(
+                day = "2026-11-28",
+                plan_day = "2026-11-28",
+                checked_at = "2026-11-28T08:30:00+09:00",
+                state = "complete",
+                tasks =
+                    listOf(
+                        // Duplicate of career task (should dedupe)
+                        TodayTask(
+                            id = "mail-dup",
+                            title = "株式会社テスト ES提出",
+                            reason = "案内メール",
+                            source = "gmail",
+                            source_title = "ES案内",
+                            url = "https://mail.google.com/mail/u/0/#inbox/1",
+                            priority = 1,
+                            deadline = "2026-11-28T23:59",
+                            actionability = TODAY_ACTIONABLE,
+                        ),
+                        // Actionable manaba assignment due today
+                        TodayTask(
+                            id = "manaba-1",
+                            title = "マクロ経済学 第4回レポート",
+                            reason = "manaba未提出課題",
+                            source = "manaba",
+                            source_title = "マクロ経済学",
+                            url = "https://manaba.hit-u.ac.jp/ct/report_4",
+                            priority = 1,
+                            deadline = "2026-11-28T18:00",
+                            actionability = TODAY_ACTIONABLE,
+                        ),
+                        // Overdue actionable mail task
+                        TodayTask(
+                            id = "mail-overdue",
+                            title = "履修登録確認の返信",
+                            reason = "教務課メール",
+                            source = "gmail",
+                            source_title = "教務課",
+                            url = "https://mail.google.com/mail/u/0/#inbox/2",
+                            priority = 1,
+                            deadline = "2026-11-27T17:00",
+                            actionability = TODAY_ACTIONABLE,
+                        ),
+                    ),
+                review_tasks =
+                    listOf(
+                        // Open candidate (should be surfaced directly!)
+                        TodayTask(
+                            id = "rev-open",
+                            title = "冬季インターン説明会申込",
+                            reason = "案内メール",
+                            source = "gmail",
+                            source_title = "説明会",
+                            url = "https://mail.google.com/mail/u/0/#inbox/3",
+                            priority = 3,
+                            deadline = "2026-12-01T17:00",
+                            actionability = "review",
+                            review_reason = "optional",
+                        ),
+                        // Expired candidate (should NOT clutter openReview)
+                        TodayTask(
+                            id = "rev-expired",
+                            title = "締切済みセミナー案内",
+                            reason = "案内メール",
+                            source = "gmail",
+                            source_title = "セミナー",
+                            url = "",
+                            priority = 3,
+                            deadline = "2026-11-20T17:00",
+                            actionability = "review",
+                            review_reason = "expired",
+                        ),
+                    ),
+            )
+
+        val merged = mergeTodayHubWithPlan(hub, emptyList(), plan, now, today)
+        // Active tasks: career ES (deduped) + manaba-1
+        assertEquals(listOf("career:tasks:es1", "today:manaba-1"), merged.tasks.map { it.id })
+        // Overdue: mail-overdue
+        assertEquals(listOf("today:mail-overdue"), merged.overdue.map { it.id })
+        // Schedule projects today's manaba deadline!
+        assertTrue(merged.schedule.any { it.id == "deadline:today:manaba-1" && it.title == "マクロ経済学 第4回レポート" })
+        // Open review exposes only non-expired candidate; totalReviewCount tracks both
+        assertEquals(listOf("rev-open"), merged.openReview.map { it.id })
+        assertEquals(2, merged.totalReviewCount)
     }
 }

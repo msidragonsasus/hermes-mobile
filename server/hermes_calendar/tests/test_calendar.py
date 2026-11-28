@@ -329,6 +329,106 @@ class DeadlineSyncAndTodayHubTests(unittest.TestCase):
         self.store.delete_todo(todo["id"])
         self.assertIsNone(self.store.get_entry(f"deadline:todo:{todo['id']}"))
 
+    def test_today_home_json_state_and_eligibility_projection(self):
+        # Write real today_home JSON-encoded state values and eligibility payloads
+        db = sqlite3.connect(self.home / "today_home" / "plan.sqlite3")
+        with db:
+            db.execute("INSERT OR REPLACE INTO state VALUES ('day', ?)", (json.dumps("2026-11-28"),))
+            db.execute(
+                "INSERT OR REPLACE INTO state VALUES ('checked_at', ?)",
+                (json.dumps("2026-11-28T08:30:00+09:00"),),
+            )
+            # Confirmed coursework (no actionability field stored in DB, only eligibility!)
+            db.execute(
+                "INSERT INTO tasks VALUES (?, ?, 0)",
+                (
+                    "manaba-elig",
+                    json.dumps(
+                        {
+                            "title": "統計学課題3",
+                            "reason": "manaba未提出",
+                            "source": "manaba",
+                            "priority": 1,
+                            "deadline": "2026-11-28T18:00",
+                            "eligibility": {
+                                "kind": "coursework",
+                                "user_intent": "confirmed",
+                                "action_status": "pending",
+                                "deadline_policy": "closes",
+                            },
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
+            # Optional mail promoted by user (interested = 1) with status_unknown
+            db.execute(
+                "INSERT INTO tasks VALUES (?, ?, 0)",
+                (
+                    "mail-promoted",
+                    json.dumps(
+                        {
+                            "title": "インターン説明会申込",
+                            "reason": "案内メール",
+                            "source": "gmail",
+                            "priority": 2,
+                            "deadline": "2026-11-29T12:00",
+                            "eligibility": {
+                                "kind": "optional",
+                                "user_intent": "inferred",
+                                "action_status": "unknown",
+                                "deadline_policy": "closes",
+                            },
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
+            db.execute("INSERT INTO task_preferences VALUES ('mail-promoted', 1)")
+            # Optional mail NOT promoted (stays in review_count)
+            db.execute(
+                "INSERT INTO tasks VALUES (?, ?, 0)",
+                (
+                    "mail-review",
+                    json.dumps(
+                        {
+                            "title": "任意のセミナー案内",
+                            "reason": "案内メール",
+                            "source": "gmail",
+                            "priority": 3,
+                            "deadline": "2026-11-30T12:00",
+                            "eligibility": {
+                                "kind": "optional",
+                                "user_intent": "unknown",
+                                "action_status": "pending",
+                                "deadline_policy": "closes",
+                            },
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
+        db.close()
+
+        hub = build_today_hub(
+            self.store,
+            self.home,
+            include_google=False,
+            now_jst=datetime(2026, 11, 28, 10, 0, tzinfo=JST),
+        )
+        self.assertEqual("2026-11-28", hub["today_plan_meta"]["plan_day"])
+        self.assertEqual("2026-11-28T08:30:00+09:00", hub["today_plan_meta"]["checked_at"])
+        self.assertTrue(hub["today_plan_meta"]["fresh"])
+
+        task_titles = [t["title"] for t in hub["tasks"]]
+        self.assertIn("統計学課題3", task_titles)
+        self.assertIn("インターン説明会申込", task_titles)
+        self.assertNotIn("任意のセミナー案内", task_titles)
+        self.assertEqual(1, hub["review_count"])
+        self.assertIsNotNone(self.store.get_entry("deadline:today:manaba-elig"))
+        self.assertIsNotNone(self.store.get_entry("deadline:today:mail-promoted"))
+        self.assertIsNone(self.store.get_entry("deadline:today:mail-review"))
+
 
 class GoogleCalendarSyncTests(unittest.TestCase):
     def setUp(self):

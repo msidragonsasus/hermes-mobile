@@ -32,6 +32,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -59,7 +60,17 @@ import com.m57.hermescontrol.home.HomeChevron
 import com.m57.hermescontrol.home.HomeFailure
 import com.m57.hermescontrol.home.HomeFoldRow
 import com.m57.hermescontrol.home.TodayChange
+import com.m57.hermescontrol.home.TodayDeadline
+import com.m57.hermescontrol.home.TodayPlan
 import com.m57.hermescontrol.home.TodayPlanState
+import com.m57.hermescontrol.home.TodayTask
+import com.m57.hermescontrol.home.canAdd
+import com.m57.hermescontrol.home.groups
+import com.m57.hermescontrol.home.mailCopy
+import com.m57.hermescontrol.home.reviewReason
+import com.m57.hermescontrol.home.todayCoverageLabel
+import com.m57.hermescontrol.home.todayDeadline
+import com.m57.hermescontrol.home.todayReviewLabel
 import com.m57.hermescontrol.theme.LocalHermesStatusColors
 import com.m57.hermescontrol.theme.LocalSpacing
 import com.m57.hermescontrol.ui.common.CompactListRow
@@ -72,7 +83,200 @@ import com.m57.hermescontrol.ui.common.StatusBadgeType
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private val HUB_TITLE_NORM_RE = Regex("[\\s　・\\-_/()（）【】\\[\\]]+")
+private val HUB_CLOCK_FMT = DateTimeFormatter.ofPattern("HH:mm", Locale.JAPAN)
+private val TODAY_HOME_SOURCES = setOf("today_home", "manaba", "gmail")
+
+internal data class MergedTodayHub(
+    val schedule: List<CalendarEntry>,
+    val tasks: List<TodayHubTask>,
+    val overdue: List<TodayHubTask>,
+    val done: List<TodayHubTask>,
+    val openReview: List<TodayTask>,
+    val totalReviewCount: Int,
+)
+
+private fun normalizeHubKey(text: String): String = HUB_TITLE_NORM_RE.replace(text.lowercase(Locale.ROOT), "").take(48)
+
+private fun deadlineDayOf(raw: String?): String = raw?.trim()?.takeIf { it.length >= 10 }?.take(10).orEmpty()
+
+private fun todayTaskDisplayTitle(task: TodayTask): String =
+    if (task.source == "gmail") task.mailCopy().title else task.title.trim()
+
+private fun todayTaskToHubTask(
+    task: TodayTask,
+    overdue: Boolean,
+    calendarEntryId: String?,
+): TodayHubTask {
+    val src = task.source.ifBlank { "gmail" }
+    val displayTitle = todayTaskDisplayTitle(task)
+    val note =
+        if (src == "gmail") {
+            task.mailCopy().facts.firstOrNull() ?: task.reason.trim().ifBlank { null }
+        } else {
+            listOfNotNull(
+                task.source_title.trim().takeIf { it.isNotBlank() && it != displayTitle },
+                task.reason.trim().takeIf { it.isNotBlank() },
+            ).joinToString(" · ").ifBlank { null }
+        }
+    return TodayHubTask(
+        id = "today:${task.id}",
+        rawId = task.id,
+        title = displayTitle,
+        source = src,
+        sourceLabel = if (src == "manaba") "manaba" else "メール",
+        deadline = task.deadline?.trim()?.ifBlank { null },
+        priority = task.priority.coerceIn(1, 3),
+        done = task.done,
+        overdue = overdue,
+        inCalendar = calendarEntryId != null,
+        calendarEntryId = calendarEntryId,
+        url = task.url.trim().ifBlank { null },
+        note = note,
+        canToggleDone = true,
+        canDelete = false,
+    )
+}
+
+private fun todayTaskDueTodayEntry(
+    task: TodayTask,
+    today: LocalDate,
+): CalendarEntry? {
+    val parsed = todayDeadline(task.deadline) ?: return null
+    val (start, end) =
+        when (parsed) {
+            is TodayDeadline.Day -> {
+                if (parsed.date != today) return null
+                "${today}T23:00" to "${today}T23:59"
+            }
+
+            is TodayDeadline.At -> {
+                val zdt = parsed.instant.atZone(CALENDAR_ZONE)
+                if (zdt.toLocalDate() != today) return null
+                val startStr = zdt.format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"))
+                val endZdt = zdt.plusMinutes(30)
+                val endStr =
+                    if (endZdt.toLocalDate() == today) {
+                        endZdt.format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"))
+                    } else {
+                        "${today}T23:59"
+                    }
+                startStr to endStr
+            }
+
+            TodayDeadline.Unknown -> return null
+        }
+    val title = todayTaskDisplayTitle(task)
+    if (title.isBlank()) return null
+    return CalendarEntry(
+        id = "deadline:today:${task.id}",
+        kind = "deadline",
+        title = title,
+        start = start,
+        end = end,
+        source = "today_home",
+        sourceRef = "today_home:${task.id}",
+        url = task.url.trim().ifBlank { null },
+        note = task.reason.trim().ifBlank { null },
+        completed = task.done,
+        readonly = true,
+    )
+}
+
+internal fun mergeTodayHubWithPlan(
+    hub: TodayHubResponse,
+    baseSchedule: List<CalendarEntry>,
+    plan: TodayPlan?,
+    now: Instant,
+    today: LocalDate,
+): MergedTodayHub {
+    if (plan == null) {
+        return MergedTodayHub(
+            schedule = baseSchedule,
+            tasks = hub.tasks,
+            overdue = hub.overdue,
+            done = hub.done,
+            openReview = emptyList(),
+            totalReviewCount = hub.reviewCount,
+        )
+    }
+
+    val groups = plan.groups(now)
+    val hubCalendarByRawId =
+        buildMap {
+            (hub.tasks + hub.overdue + hub.done).forEach { t ->
+                if (t.source in TODAY_HOME_SOURCES && t.inCalendar && !t.calendarEntryId.isNullOrBlank()) {
+                    put(t.rawId, t.calendarEntryId)
+                }
+            }
+            baseSchedule.forEach { e ->
+                val ref = e.sourceRef
+                if (ref != null && ref.startsWith("today_home:")) {
+                    put(ref.removePrefix("today_home:"), e.id)
+                }
+            }
+        }
+
+    // Keep manual + career tasks from hub; use live todayPlan as authoritative for manaba/gmail.
+    val baseActive = hub.tasks.filterNot { it.source in TODAY_HOME_SOURCES }.toMutableList()
+    val baseOverdue = hub.overdue.filterNot { it.source in TODAY_HOME_SOURCES }.toMutableList()
+    val baseDone = hub.done.filterNot { it.source in TODAY_HOME_SOURCES }.toMutableList()
+
+    val seen = HashSet<Pair<String, String>>()
+    (baseActive + baseOverdue + baseDone).forEach { t ->
+        val norm = normalizeHubKey(t.title)
+        if (norm.isNotEmpty()) seen.add(norm to deadlineDayOf(t.deadline))
+    }
+
+    fun register(
+        task: TodayTask,
+        overdue: Boolean,
+        target: MutableList<TodayHubTask>,
+    ) {
+        val converted = todayTaskToHubTask(task, overdue, hubCalendarByRawId[task.id])
+        val fp = normalizeHubKey(converted.title) to deadlineDayOf(converted.deadline)
+        if (fp.first.isNotEmpty() && !seen.add(fp)) return
+        target.add(converted)
+    }
+
+    groups.today.forEach { register(it, overdue = false, target = baseActive) }
+    groups.overdue.forEach { register(it, overdue = true, target = baseOverdue) }
+    groups.done.forEach { register(it, overdue = false, target = baseDone) }
+
+    baseActive.sortWith(compareBy<TodayHubTask>({ it.priority }, { deadlineDayOf(it.deadline).ifEmpty { "9999-12-31" } }, { it.id }))
+    baseOverdue.sortWith(compareByDescending<TodayHubTask> { deadlineDayOf(it.deadline) }.thenBy { it.id })
+
+    // Project today-due actionable mail/manaba tasks into today's schedule if not already synced.
+    val schedule = baseSchedule.toMutableList()
+    val scheduleRefs = baseSchedule.mapNotNull { it.sourceRef }.toMutableSet()
+    val scheduleTitles = baseSchedule.map { normalizeHubKey(it.title) }.filter { it.isNotEmpty() }.toMutableSet()
+    groups.today.forEach { task ->
+        val ref = "today_home:${task.id}"
+        if (ref in scheduleRefs) return@forEach
+        val entry = todayTaskDueTodayEntry(task, today) ?: return@forEach
+        val norm = normalizeHubKey(entry.title)
+        if (norm.isNotEmpty() && norm in scheduleTitles) return@forEach
+        schedule.add(entry)
+        scheduleRefs.add(ref)
+        if (norm.isNotEmpty()) scheduleTitles.add(norm)
+    }
+    schedule.sortWith(compareBy<CalendarEntry>({ it.start }, { it.id }))
+
+    val openReview = groups.review.filter { it.canAdd(now) }
+    return MergedTodayHub(
+        schedule = schedule,
+        tasks = baseActive,
+        overdue = baseOverdue,
+        done = baseDone,
+        openReview = openReview,
+        totalReviewCount = groups.review.size,
+    )
+}
 
 @Composable
 internal fun TodayHubHomeBlock(
@@ -82,8 +286,12 @@ internal fun TodayHubHomeBlock(
     calendarFailure: HomeFailure?,
     calendarVisible: Boolean,
     now: Instant,
+    blockedByAuth: Boolean = false,
+    offline: Boolean = false,
     onOpenCalendar: () -> Unit,
     onOpenPayroll: () -> Unit,
+    onConfigureToday: () -> Unit = {},
+    onTodayPlanMutated: () -> Unit = {},
     todayPlanFallback: @Composable () -> Unit,
 ) {
     val hub = hubSource.hub
@@ -92,6 +300,7 @@ internal fun TodayHubHomeBlock(
     val today = remember(now) { now.atZone(CALENDAR_ZONE).toLocalDate() }
     var showQuickAdd by remember { mutableStateOf(false) }
     var showDone by rememberSaveable { mutableStateOf(false) }
+    var showAllReview by rememberSaveable { mutableStateOf(false) }
     var showAiPanel by rememberSaveable { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
 
@@ -110,7 +319,18 @@ internal fun TodayHubHomeBlock(
         return
     }
 
-    val schedule = hubSource.mergedSchedule
+    val livePlan = if (todayPlan.settings?.enabled == false) null else todayPlan.plan
+    val merged =
+        remember(hub, hubSource.mergedSchedule, livePlan, now, today) {
+            mergeTodayHubWithPlan(
+                hub = hub,
+                baseSchedule = hubSource.mergedSchedule,
+                plan = livePlan,
+                now = now,
+                today = today,
+            )
+        }
+    val schedule = merged.schedule
     val monthSummary = calendarMonth?.summary
     val nextEntry = remember(calendarMonth, today) { nextUpcomingEntry(calendarMonth?.entries.orEmpty(), today) }
 
@@ -225,6 +445,80 @@ internal fun TodayHubHomeBlock(
             },
         )
 
+        val running = todayPlan.plan?.state == "running"
+        val autoCheckEnabled = todayPlan.settings?.enabled != false
+        val checkedAtRaw = todayPlan.plan?.checked_at?.takeIf { it.isNotBlank() } ?: hub.todayPlanMeta.checkedAt
+        val coverageProblems =
+            todayPlan.plan?.coverage.orEmpty().filter { it.state !in setOf("updated", "checked", "not_configured") }
+        if (running) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(bottom = spacing.xs))
+            Text(
+                text = "メール・課題を確認しています…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = spacing.xs),
+            )
+        } else if (autoCheckEnabled) {
+            val statusText =
+                formatCheckedAtJa(checkedAtRaw, today)?.let { "メール・課題 最終確認 $it" }
+                    ?: "メール・課題 まだ確認していません"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = {
+                        coroutine.launch {
+                            todayPlan.refresh()
+                            onTodayPlanMutated()
+                        }
+                    },
+                    enabled = todayPlan.settings?.enabled == true && !todayPlan.busy && !blockedByAuth && !offline,
+                    modifier = Modifier.testTag("today_hub_refresh_mail"),
+                ) {
+                    Text("今すぐ確認")
+                }
+            }
+            if (coverageProblems.isNotEmpty()) {
+                val summary =
+                    coverageProblems.joinToString(" · ") { item ->
+                        val label = if (item.state == "partial") "一部未確認" else todayCoverageLabel(item.state)
+                        "${item.label}：$label"
+                    }
+                val hasAuthIssue = coverageProblems.any { it.state in setOf("auth_required", "setup_required", "failed") }
+                InlineNotice(
+                    text = summary,
+                    tone = if (hasAuthIssue) NoticeTone.Warning else NoticeTone.Info,
+                    actionLabel = "詳細",
+                    onAction = { showAiPanel = true },
+                )
+                Spacer(Modifier.height(spacing.xs))
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "メール・manaba の自動確認は未設定です",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onConfigureToday) {
+                    Text("設定")
+                }
+            }
+        }
+
         actionError?.let { msg ->
             InlineNotice(
                 text = msg,
@@ -245,11 +539,13 @@ internal fun TodayHubHomeBlock(
                         }
                     }
 
-                    "today_home" -> {
-                        val target = todayPlan.plan?.tasks?.firstOrNull { it.id == task.rawId }
+                    in TODAY_HOME_SOURCES -> {
+                        val allPlanTasks =
+                            todayPlan.plan?.let { it.tasks + it.review_tasks + it.dismissed_tasks }.orEmpty()
+                        val target = allPlanTasks.firstOrNull { it.id == task.rawId }
                         if (target != null) {
                             todayPlan.write(target, TodayChange.Done(done))
-                            hubSource.load(true)
+                            onTodayPlanMutated()
                         }
                     }
                 }
@@ -267,18 +563,18 @@ internal fun TodayHubHomeBlock(
             }
         }
 
-        if (hub.overdue.isNotEmpty()) {
+        if (merged.overdue.isNotEmpty()) {
             val statusColors = LocalHermesStatusColors.current
             Text(
-                text = "期限超過（${hub.overdue.size}件）",
+                text = "期限超過（${merged.overdue.size}件）",
                 style = MaterialTheme.typography.labelLarge,
                 color = statusColors.error,
                 modifier = Modifier.padding(top = spacing.xs, bottom = 2.dp),
             )
-            hub.overdue.forEach { task ->
+            merged.overdue.forEach { task ->
                 TodayHubTaskRow(
                     task = task,
-                    busy = hubSource.saving,
+                    busy = hubSource.saving || task.rawId in todayPlan.pending,
                     onToggleDone = { toggleTask(task, !task.done) },
                     onDelete = if (task.canDelete) ({ deleteTask(task) }) else null,
                     onOpenCalendar = onOpenCalendar,
@@ -290,23 +586,27 @@ internal fun TodayHubHomeBlock(
             )
         }
 
-        if (hub.tasks.isEmpty() && hub.overdue.isEmpty()) {
-            Text(
-                text =
-                    if (hub.done.isNotEmpty()) {
+        if (merged.tasks.isEmpty() && merged.overdue.isEmpty()) {
+            val emptyCopy =
+                when {
+                    merged.openReview.isNotEmpty() ->
+                        "確定したタスクはありません。下のメール・課題候補から必要なものを追加できます。"
+                    merged.done.isNotEmpty() ->
                         "今日のタスクはすべて完了しています"
-                    } else {
+                    else ->
                         "今日やることはまだありません。「追加」からすぐ登録できます。"
-                    },
+                }
+            Text(
+                text = emptyCopy,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = spacing.sm),
             )
         } else {
-            hub.tasks.forEach { task ->
+            merged.tasks.forEach { task ->
                 TodayHubTaskRow(
                     task = task,
-                    busy = hubSource.saving,
+                    busy = hubSource.saving || task.rawId in todayPlan.pending,
                     onToggleDone = { toggleTask(task, !task.done) },
                     onDelete = if (task.canDelete) ({ deleteTask(task) }) else null,
                     onOpenCalendar = onOpenCalendar,
@@ -314,19 +614,57 @@ internal fun TodayHubHomeBlock(
             }
         }
 
-        if (hub.done.isNotEmpty()) {
+        // 2b. Directly surface open mail & manaba review candidates so auto-check results are immediately visible
+        if (merged.openReview.isNotEmpty()) {
+            Spacer(Modifier.height(spacing.sm))
+            Text(
+                text = "メール・課題から検出（要確認 ${merged.openReview.size}件）",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = spacing.xs, bottom = 2.dp).testTag("today_hub_review_heading"),
+            )
+            val visibleReview = if (showAllReview) merged.openReview else merged.openReview.take(5)
+            visibleReview.forEach { candidate ->
+                TodayHubReviewRow(
+                    task = candidate,
+                    busy = candidate.id in todayPlan.pending,
+                    onAdd = {
+                        coroutine.launch {
+                            todayPlan.write(candidate, TodayChange.Interest(true))
+                            onTodayPlanMutated()
+                        }
+                    },
+                    onDismiss = {
+                        coroutine.launch {
+                            todayPlan.write(candidate, TodayChange.Interest(false))
+                            onTodayPlanMutated()
+                        }
+                    },
+                )
+            }
+            val restReview = merged.openReview.size - 5
+            if (restReview > 0) {
+                HomeFoldRow(
+                    label = if (showAllReview) "候補を折りたたむ" else "残り${restReview}件の候補を表示",
+                    expanded = showAllReview,
+                    onToggle = { showAllReview = !showAllReview },
+                )
+            }
+        }
+
+        if (merged.done.isNotEmpty()) {
             Spacer(Modifier.height(spacing.xs))
             HomeFoldRow(
-                label = "完了済み（${hub.done.size}件）",
+                label = "完了済み（${merged.done.size}件）",
                 expanded = showDone,
                 onToggle = { showDone = !showDone },
                 modifier = Modifier.testTag("today_hub_done_toggle"),
             )
             if (showDone) {
-                hub.done.forEach { task ->
+                merged.done.forEach { task ->
                     TodayHubTaskRow(
                         task = task,
-                        busy = hubSource.saving,
+                        busy = hubSource.saving || task.rawId in todayPlan.pending,
                         onToggleDone = { toggleTask(task, false) },
                         onDelete = if (task.canDelete) ({ deleteTask(task) }) else null,
                         onOpenCalendar = onOpenCalendar,
@@ -335,15 +673,15 @@ internal fun TodayHubHomeBlock(
             }
         }
 
-        // 3. Quiet collapsible AI crawl & candidate review (preserves all today_home capabilities)
-        val running = todayPlan.plan?.state == "running"
+        // 3. Detailed mail/manaba crawl diagnostics, expired candidates & dismissed list
         val aiLabel =
             buildString {
-                append("メール・課題の自動確認")
+                append("メール・課題の詳細・対象外")
+                val hiddenCount = (merged.totalReviewCount - merged.openReview.size).coerceAtLeast(0)
                 if (running) {
                     append("（確認中…）")
-                } else if (hub.reviewCount > 0) {
-                    append("（要確認 ${hub.reviewCount}件）")
+                } else if (hiddenCount > 0) {
+                    append("（期限切れ等 ${hiddenCount}件）")
                 }
             }
         Spacer(Modifier.height(spacing.xs))
@@ -365,6 +703,82 @@ internal fun TodayHubHomeBlock(
             onCreate = hubSource::addTodo,
             onDismiss = { showQuickAdd = false },
         )
+    }
+}
+
+@Composable
+private fun TodayHubReviewRow(
+    task: TodayTask,
+    busy: Boolean,
+    onAdd: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val uriHandler = LocalUriHandler.current
+    val title = remember(task) { todayTaskDisplayTitle(task) }
+    val sourceLabel = if (task.source == "manaba") "manaba" else "メール"
+    val deadlineLabel = formatHubDeadlineJa(task.deadline)
+    val reasonLabel = todayReviewLabel(task.reviewReason()).takeIf { it.isNotBlank() && it != "要確認" }
+    val metaParts =
+        buildList {
+            add(sourceLabel)
+            if (deadlineLabel != null) add(deadlineLabel)
+            if (reasonLabel != null) add(reasonLabel)
+        }.joinToString(" · ")
+    val openUrl: (() -> Unit)? =
+        task.url.trim().takeIf { it.startsWith("https://") || it.startsWith("http://") }?.let { safe ->
+            { runCatching { uriHandler.openUri(safe) } }
+        }
+
+    CompactListRow(
+        onClick = openUrl,
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = onAdd,
+                    enabled = !busy,
+                    modifier = Modifier.testTag("today_hub_review_add_${task.id}"),
+                ) {
+                    Text("追加")
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    enabled = !busy,
+                    modifier = Modifier.testTag("today_hub_review_dismiss_${task.id}"),
+                ) {
+                    Text("除外")
+                }
+            }
+        },
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (metaParts.isNotEmpty()) {
+            Text(
+                text = metaParts,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private fun formatCheckedAtJa(
+    raw: String?,
+    today: LocalDate,
+): String? {
+    val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val zdt =
+        runCatching { OffsetDateTime.parse(clean).atZoneSameInstant(CALENDAR_ZONE) }.getOrNull()
+            ?: return null
+    val timePart = zdt.format(HUB_CLOCK_FMT)
+    return when (zdt.toLocalDate()) {
+        today -> timePart
+        today.minusDays(1) -> "昨日 $timePart"
+        else -> "${zdt.monthValue}/${zdt.dayOfMonth} $timePart"
     }
 }
 

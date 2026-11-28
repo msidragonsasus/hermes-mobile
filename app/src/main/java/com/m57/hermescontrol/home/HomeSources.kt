@@ -121,6 +121,10 @@ internal fun HomeRefreshEffect(
                             delay(3_000)
                             if (stable()) today.pollRun()
                         }
+                        if (stable()) {
+                            launch { loadTodayHub(true) }
+                            launch { loadCalendar(reloadKey.calendarVisible) }
+                        }
                     }
                 }
             }
