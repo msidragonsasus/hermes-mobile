@@ -235,8 +235,7 @@ internal fun McpServer.oauthConnectionState(): ServiceConnectionState =
             ServiceConnectionState.DISABLED
         }
 
-        status.equals("connected", ignoreCase = true) && error.isNullOrBlank() &&
-            tools.orEmpty().any { it.isNotBlank() } -> {
+        status.equals("connected", ignoreCase = true) && error.isNullOrBlank() -> {
             ServiceConnectionState.CONNECTED
         }
 

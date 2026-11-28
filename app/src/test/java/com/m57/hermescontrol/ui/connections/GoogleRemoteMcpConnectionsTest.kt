@@ -85,8 +85,10 @@ class GoogleRemoteMcpConnectionsTest {
                 status("drive", server.copy(status = reported)),
             )
         }
-        listOf(null, emptyList(), listOf(" ")).forEach { tools ->
-            assertEquals(ServiceConnectionState.NEEDS_ATTENTION, status("drive", server.copy(tools = tools)))
+        // /api/mcp/servers omits discovered tool names (tools=null means all tools enabled);
+        // server-reported status="connected" with no error confirms OAuth token presence.
+        listOf<List<String>?>(null, emptyList()).forEach { tools ->
+            assertEquals(ServiceConnectionState.CONNECTED, status("drive", server.copy(tools = tools)))
         }
         assertEquals(
             ServiceConnectionState.NEEDS_ATTENTION,
