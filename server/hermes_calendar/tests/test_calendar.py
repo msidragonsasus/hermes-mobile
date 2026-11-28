@@ -22,7 +22,15 @@ from calendar_core.google_calendar_sync import (
     push_entry as push_google_entry,
 )
 from calendar_core.today_hub import build_today_hub
-from calendar_store import CalendarError, CalendarStore, count_night_minutes, cutoff_period_bounds, resolve_default_break_minutes
+from calendar_store import (
+    CalendarError,
+    CalendarStore,
+    compute_payday_date,
+    count_night_minutes,
+    cutoff_period_bounds,
+    is_jp_holiday,
+    resolve_default_break_minutes,
+)
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 CLI_PATH = PLUGIN_ROOT / "calendar_store.py"
@@ -205,6 +213,192 @@ class CalendarStoreTests(unittest.TestCase):
             self.assertEqual([(None,)] * 4, db.execute("SELECT hourly_yen FROM entries").fetchall())
         self.store.save_workplace("a", "A", 1100, wage_rates=[])
         self.assertEqual(4400, self.store.payroll_payload("2026-10")["annual"]["planned_wage_yen"])
+
+    def test_jp_holidays_and_payday_adjustments(self):
+        from datetime import date
+
+        self.assertTrue(is_jp_holiday(date(2026, 1, 1)))    # 元日
+        self.assertTrue(is_jp_holiday(date(2026, 1, 12)))   # 成人の日 (2nd Mon)
+        self.assertTrue(is_jp_holiday(date(2026, 3, 20)))   # 春分の日 2026
+        self.assertTrue(is_jp_holiday(date(2026, 5, 6)))    # 振替休日 (May 3 Sun -> May 4,5 base -> May 6 Wed)
+        self.assertTrue(is_jp_holiday(date(2026, 9, 22)))   # 国民の休日 (Sep 21 敬老の日, Sep 23 秋分の日)
+        self.assertFalse(is_jp_holiday(date(2026, 11, 24)))
+
+        # 2026-11: next month Dec 25 (Fri -> unchanged)
+        self.assertEqual("2026-12-25", compute_payday_date("2026-11", 1, 25, "none"))
+        # 2026-12 last day is Thu 2026-12-31
+        self.assertEqual("2026-12-31", compute_payday_date("2026-12", 0, 0, "before"))
+        # 2026-10-31 is Saturday -> before=2026-10-30, after=2026-11-02
+        self.assertEqual("2026-10-30", compute_payday_date("2026-10", 0, 0, "before"))
+        self.assertEqual("2026-11-02", compute_payday_date("2026-10", 0, 0, "after"))
+        # 2026-11-23 is Mon (勤労感謝の日), before -> Fri 2026-11-20, after -> Tue 2026-11-24
+        self.assertEqual("2026-11-20", compute_payday_date("2026-10", 1, 23, "before"))
+        self.assertEqual("2026-11-24", compute_payday_date("2026-10", 1, 23, "after"))
+
+    def test_daily_pay_monthly_transport_and_cap_and_holiday_night(self):
+        # 1. Daily pay workplace suppresses hourly overtime/night allowances
+        daily_wp = self.store.save_workplace(
+            workplace_id="wp-daily",
+            name="イベント設営",
+            hourly_yen=0,
+            pay_type="daily",
+            daily_yen=12000,
+            transport_mode="monthly",
+            transport_yen=4000,
+            payday_month_offset=1,
+            payday_day=15,
+            payday_holiday_shift="before",
+        )
+        d_shift1 = self.store.add(
+            "d1", "shift", "イベント1", "2026-11-14T14:00", "2026-11-15T01:00",
+            break_minutes=60, workplace_id=daily_wp["id"],
+        )
+        self.assertEqual("daily", d_shift1["pay_type"])
+        self.assertFalse(d_shift1["daily_yen_is_override"])
+        self.assertEqual(12000, d_shift1["wage_only_yen"])
+        self.assertEqual(0, d_shift1.get("overtime_minutes", 0))
+        self.assertEqual(0, d_shift1.get("effective_transport_yen", 0))
+
+        overridden_daily = self.store.edit(
+            "d1", "shift", "イベント1", "2026-11-14T14:00", "2026-11-15T01:00",
+            break_minutes=60, workplace_id=daily_wp["id"], daily_yen=13500,
+        )
+        self.assertTrue(overridden_daily["daily_yen_is_override"])
+        self.assertEqual(13500, overridden_daily["wage_only_yen"])
+        restored_daily = self.store.edit(
+            "d1", "shift", "イベント1", "2026-11-14T14:00", "2026-11-15T01:00",
+            break_minutes=60, workplace_id=daily_wp["id"],
+        )
+        self.assertFalse(restored_daily["daily_yen_is_override"])
+        self.assertEqual(12000, restored_daily["wage_only_yen"])
+
+        self.store.add(
+            "d2", "shift", "イベント2", "2026-11-21T09:00", "2026-11-21T18:00",
+            break_minutes=60, workplace_id=daily_wp["id"],
+        )
+
+        # 2. Hourly workplace with daily transport monthly cap + Wed/JP holidays + yen night + holiday night
+        cap_wp = self.store.save_workplace(
+            workplace_id="wp-cap",
+            name="塾チューター",
+            hourly_yen=1500,
+            transport_mode="daily",
+            transport_yen=800,
+            transport_monthly_cap_yen=1000,
+            holiday_days=[2],  # Wednesday
+            holiday_include_jp_holidays=True,
+            weekend_bonus_yen=200,
+            night_start_minute=23 * 60,  # 23:00
+            night_end_minute=6 * 60,     # 06:00
+            night_bonus_mode="yen",
+            night_bonus_yen=400,
+            holiday_night_enabled=True,
+            holiday_night_bonus_mode="yen",
+            holiday_night_bonus_yen=600,
+            overtime_threshold_minutes=360,
+            overtime_bonus_mode="yen",
+            overtime_bonus_yen=300,
+        )
+        # Mon 2026-11-23 is 勤労感謝の日 (JP holiday): 18:00 -> 24:00 (6h paid=360m, no overtime)
+        # Night (23:00-24:00) = 60m using holiday-night yen rate 600 -> +600
+        # Holiday base bonus = 360m * 200/60 = 1200
+        # Base = 360m * 1500/60 = 9000 -> wage = 10800, trans = 800
+        s_hol = self.store.add(
+            "h1", "shift", "祝日シフト", "2026-11-23T18:00", "2026-11-24T00:00",
+            workplace_id=cap_wp["id"],
+        )
+        self.assertEqual(60, s_hol["night_minutes"])
+        self.assertEqual(600, s_hol["night_bonus_yen"])
+        self.assertEqual(1200, s_hol["weekend_bonus_total_yen"])
+        self.assertEqual(10800, s_hol["wage_only_yen"])
+
+        # Tue 2026-11-24 (weekday, not holiday): 15:00 -> 24:00 (9h=540m, OT=180m*300/60=900, night=60m*400/60=400)
+        # Base = 540 * 1500/60 = 13500 -> wage = 14800, trans = 800 (total wp trans = 1600 -> capped at 1000!)
+        s_wk = self.store.add(
+            "h2", "shift", "平日延長", "2026-11-24T15:00", "2026-11-25T00:00",
+            workplace_id=cap_wp["id"],
+        )
+        self.assertEqual(180, s_wk["overtime_minutes"])
+        self.assertEqual(900, s_wk["overtime_bonus_yen"])
+        self.assertEqual(400, s_wk["night_bonus_yen"])
+        self.assertEqual(14800, s_wk["wage_only_yen"])
+
+        pay = self.store.payroll_payload("2026-11")
+        # Monthly breakdown: wp-daily gets 2*12000 + 4000 (once!), wp-cap gets 25600 + 1000 (capped from 1600)
+        by_id = {b["workplace_id"]: b for b in pay["workplace_breakdown"]}
+        self.assertEqual(24000, by_id["wp-daily"]["wage_yen"])
+        self.assertEqual(4000, by_id["wp-daily"]["transport_yen"])
+        self.assertEqual(28000, by_id["wp-daily"]["total_yen"])
+        self.assertEqual("2026-12-15", by_id["wp-daily"]["payday_date"])
+        self.assertTrue(by_id["wp-cap"]["transport_capped"])
+        self.assertEqual(1000, by_id["wp-cap"]["transport_yen"])
+        self.assertEqual(5000, pay["month_totals"]["transport_yen"])
+        self.assertEqual(49600, pay["month_totals"]["wage_yen"])
+        self.assertEqual(54600, pay["month_totals"]["total_yen"])
+        self.assertEqual(4, len(pay["calendar_shifts"]))
+
+    def test_one_off_shifts_and_adjustments_and_full_rate_revisions(self):
+        # One-off daily shift with blank title defaults to 単発バイト and sets adjustments
+        oo_daily = self.store.add(
+            "oo-1", "shift", "", "2026-11-10T09:00", "2026-11-10T17:00",
+            break_minutes=60,
+            is_one_off=True,
+            pay_type="daily",
+            daily_yen=9500,
+            payday_date="2026-11-15",
+            transport_yen=500,
+            color_key="warning",
+            adjustments=[{"label": "昼食補助", "amount_yen": 1000}, {"label": "源泉徴収", "amount_yen": -300}],
+        )
+        self.assertEqual("単発バイト", oo_daily["title"])
+        self.assertTrue(oo_daily["is_one_off"])
+        self.assertEqual(700, oo_daily["adjustments_yen"])
+        self.assertEqual(10200, oo_daily["wage_only_yen"])
+        self.assertEqual(10700, oo_daily["estimated_yen"])
+
+        # One-off hourly shift with night + overtime
+        oo_hr = self.store.add(
+            "oo-2", "shift", "倉庫夜勤単発", "2026-11-12T20:00", "2026-11-13T05:00",
+            break_minutes=0,
+            is_one_off=True,
+            pay_type="hourly",
+            hourly_yen=1400,
+            night_multiplier=1.25,
+            overtime_multiplier=1.25,
+            overtime_threshold_minutes=480,
+            payday_date="2026-11-20",
+        )
+        # 540m paid: base=12600, night=420m*1400*0.25/60=2450, ot=60m*1400*0.25/60=350 -> 15400
+        self.assertEqual(15400, oo_hr["estimated_yen"])
+
+        # Cannot combine is_one_off=True with workplace_id
+        self.store.save_workplace("wp1", "Regular", 1200)
+        with self.assertRaises(CalendarError) as err:
+            self.store.add(
+                "oo-bad", "shift", "Bad", "2026-11-11T10:00", "2026-11-11T12:00",
+                workplace_id="wp1", is_one_off=True,
+            )
+        self.assertEqual("invalid_one_off", err.exception.code)
+
+        # Full-field wage rate revision overriding overtime threshold + daily switch
+        self.store.save_workplace(
+            "wp1", "Regular", 1200,
+            wage_rates=[
+                {"effective_from": "2026-11-15", "hourly_yen": 1400, "overtime_threshold_minutes": 360, "transport_yen": 700}
+            ],
+        )
+        s_rev = self.store.add(
+            "s-rev", "shift", "Regular", "2026-11-16T09:00", "2026-11-16T16:00",
+            workplace_id="wp1",
+        )
+        # 420m paid, new OT threshold 360 -> 60m OT * 1400 * 0.25 / 60 = 350; base = 9800; trans = 700 -> 10850
+        self.assertEqual(60, s_rev["overtime_minutes"])
+        self.assertEqual(10850, s_rev["estimated_yen"])
+
+        pay = self.store.payroll_payload("2026-11")
+        names = [b["workplace_name"] for b in pay["workplace_breakdown"]]
+        self.assertIn("単発バイト", names)
+        self.assertEqual(700, pay["month_totals"]["adjustments_yen"])
 
     def test_tiered_breaks_and_minute_precision_overtime(self):
         rules = [dict(min_shift_minutes=480, break_minutes=60), dict(min_shift_minutes=360, break_minutes=45)]
@@ -715,6 +909,30 @@ class CalendarApiAndToolsTests(unittest.TestCase):
             self.assertEqual(200, payroll_res.status_code)
             self.assertEqual(8700, payroll_res.json()["month_totals"]["total_yen"])
             self.assertEqual(wp_id, payroll_res.json()["workplaces"][0]["id"])
+            self.assertEqual(["night-1"], [s["id"] for s in payroll_res.json()["calendar_shifts"]])
+
+            # API round-trip for one-off shift with adjustments
+            oo_res = self.client.post(
+                "/api/plugins/hermes_calendar/entries?profile=default",
+                json={
+                    "kind": "shift",
+                    "title": "",
+                    "start": "2026-11-22T10:00",
+                    "end": "2026-11-22T18:00",
+                    "break_minutes": 60,
+                    "is_one_off": True,
+                    "pay_type": "daily",
+                    "daily_yen": 11000,
+                    "payday_date": "2026-11-25",
+                    "transport_yen": 600,
+                    "color_key": "success",
+                    "adjustments": [{"label": "手当", "amount_yen": 500}],
+                },
+            )
+            self.assertEqual(200, oo_res.status_code)
+            self.assertEqual("単発バイト", oo_res.json()["entry"]["title"])
+            self.assertEqual(12100, oo_res.json()["entry"]["estimated_yen"])
+            self.assertEqual(200, self.client.delete(f"/api/plugins/hermes_calendar/entries/{oo_res.json()['entry']['id']}?profile=default").status_code)
 
             # Manual todo API + Today Hub round-trip
             todo_res = self.client.post(

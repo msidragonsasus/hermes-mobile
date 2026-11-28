@@ -63,7 +63,7 @@ class EntryCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str | None = None
     kind: Literal["shift", "event", "deadline"]
-    title: str
+    title: str = ""
     start: str
     end: str
     break_minutes: StrictInt = 0
@@ -77,12 +77,25 @@ class EntryCreate(BaseModel):
     note: str | None = None
     completed: StrictBool = False
     push_to_google: StrictBool | None = None
+    is_one_off: StrictBool = False
+    pay_type: str | None = None
+    daily_yen: StrictInt | None = None
+    payday_date: str | None = None
+    color_key: str | None = None
+    night_bonus_mode: str | None = None
+    night_bonus_yen: StrictInt | None = None
+    night_start_minute: StrictInt | None = None
+    night_end_minute: StrictInt | None = None
+    overtime_bonus_mode: str | None = None
+    overtime_bonus_yen: StrictInt | None = None
+    overtime_threshold_minutes: StrictInt | None = None
+    adjustments: list[dict] | None = None
 
 
 class EntryUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal["shift", "event", "deadline"]
-    title: str
+    title: str = ""
     start: str
     end: str
     break_minutes: StrictInt = 0
@@ -96,13 +109,26 @@ class EntryUpdate(BaseModel):
     note: str | None = None
     completed: StrictBool | None = None
     push_to_google: StrictBool | None = None
+    is_one_off: StrictBool = False
+    pay_type: str | None = None
+    daily_yen: StrictInt | None = None
+    payday_date: str | None = None
+    color_key: str | None = None
+    night_bonus_mode: str | None = None
+    night_bonus_yen: StrictInt | None = None
+    night_start_minute: StrictInt | None = None
+    night_end_minute: StrictInt | None = None
+    overtime_bonus_mode: str | None = None
+    overtime_bonus_yen: StrictInt | None = None
+    overtime_threshold_minutes: StrictInt | None = None
+    adjustments: list[dict] | None = None
 
 
 class WorkplaceUpsert(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str | None = None
     name: str
-    hourly_yen: StrictInt
+    hourly_yen: StrictInt = 0
     night_multiplier: StrictFloat | StrictInt = 1.25
     overtime_multiplier: StrictFloat | StrictInt = 1.25
     overtime_threshold_minutes: StrictInt = 480
@@ -114,6 +140,25 @@ class WorkplaceUpsert(BaseModel):
     archived: StrictBool = False
     wage_rates: list[dict] | None = None
     break_rules: list[dict] | None = None
+    pay_type: str = "hourly"
+    daily_yen: StrictInt | None = None
+    transport_mode: str = "daily"
+    transport_monthly_cap_yen: StrictInt | None = None
+    payday_month_offset: StrictInt = 1
+    payday_day: StrictInt = 0
+    payday_holiday_shift: str = "none"
+    holiday_days: list[int] | None = None
+    holiday_include_jp_holidays: StrictBool = False
+    night_start_minute: StrictInt = 1320
+    night_end_minute: StrictInt = 300
+    night_bonus_mode: str = "percent"
+    night_bonus_yen: StrictInt = 0
+    holiday_night_enabled: StrictBool = False
+    holiday_night_bonus_mode: str = "percent"
+    holiday_night_multiplier: StrictFloat | StrictInt | None = None
+    holiday_night_bonus_yen: StrictInt | None = None
+    overtime_bonus_mode: str = "percent"
+    overtime_bonus_yen: StrictInt = 0
 
 
 class SettingsPatch(BaseModel):
@@ -260,6 +305,19 @@ def create_router(
                 url=body.url,
                 note=body.note,
                 completed=body.completed,
+                is_one_off=body.is_one_off,
+                pay_type=body.pay_type,
+                daily_yen=body.daily_yen,
+                payday_date=body.payday_date,
+                color_key=body.color_key,
+                night_bonus_mode=body.night_bonus_mode,
+                night_bonus_yen=body.night_bonus_yen,
+                night_start_minute=body.night_start_minute,
+                night_end_minute=body.night_end_minute,
+                overtime_bonus_mode=body.overtime_bonus_mode,
+                overtime_bonus_yen=body.overtime_bonus_yen,
+                overtime_threshold_minutes=body.overtime_threshold_minutes,
+                adjustments=body.adjustments,
             )
             entry, push_err = _maybe_push(store, home, entry, body.push_to_google)
             resp: dict = {"entry": entry}
@@ -288,6 +346,19 @@ def create_router(
                 url=body.url,
                 note=body.note,
                 completed=body.completed,
+                is_one_off=body.is_one_off,
+                pay_type=body.pay_type,
+                daily_yen=body.daily_yen,
+                payday_date=body.payday_date,
+                color_key=body.color_key,
+                night_bonus_mode=body.night_bonus_mode,
+                night_bonus_yen=body.night_bonus_yen,
+                night_start_minute=body.night_start_minute,
+                night_end_minute=body.night_end_minute,
+                overtime_bonus_mode=body.overtime_bonus_mode,
+                overtime_bonus_yen=body.overtime_bonus_yen,
+                overtime_threshold_minutes=body.overtime_threshold_minutes,
+                adjustments=body.adjustments,
             )
             entry, push_err = _maybe_push(store, home, entry, body.push_to_google)
             resp: dict = {"entry": entry}
@@ -358,6 +429,27 @@ def create_router(
                     archived=body.archived,
                     wage_rates=body.wage_rates,
                     break_rules=body.break_rules,
+                    pay_type=body.pay_type,
+                    daily_yen=body.daily_yen,
+                    transport_mode=body.transport_mode,
+                    transport_monthly_cap_yen=body.transport_monthly_cap_yen,
+                    payday_month_offset=body.payday_month_offset,
+                    payday_day=body.payday_day,
+                    payday_holiday_shift=body.payday_holiday_shift,
+                    holiday_days=body.holiday_days,
+                    holiday_include_jp_holidays=body.holiday_include_jp_holidays,
+                    night_start_minute=body.night_start_minute,
+                    night_end_minute=body.night_end_minute,
+                    night_bonus_mode=body.night_bonus_mode,
+                    night_bonus_yen=body.night_bonus_yen,
+                    holiday_night_enabled=body.holiday_night_enabled,
+                    holiday_night_bonus_mode=body.holiday_night_bonus_mode,
+                    holiday_night_multiplier=(
+                        float(body.holiday_night_multiplier) if body.holiday_night_multiplier is not None else None
+                    ),
+                    holiday_night_bonus_yen=body.holiday_night_bonus_yen,
+                    overtime_bonus_mode=body.overtime_bonus_mode,
+                    overtime_bonus_yen=body.overtime_bonus_yen,
                 )
             },
         )
@@ -382,6 +474,27 @@ def create_router(
                     archived=body.archived,
                     wage_rates=body.wage_rates,
                     break_rules=body.break_rules,
+                    pay_type=body.pay_type,
+                    daily_yen=body.daily_yen,
+                    transport_mode=body.transport_mode,
+                    transport_monthly_cap_yen=body.transport_monthly_cap_yen,
+                    payday_month_offset=body.payday_month_offset,
+                    payday_day=body.payday_day,
+                    payday_holiday_shift=body.payday_holiday_shift,
+                    holiday_days=body.holiday_days,
+                    holiday_include_jp_holidays=body.holiday_include_jp_holidays,
+                    night_start_minute=body.night_start_minute,
+                    night_end_minute=body.night_end_minute,
+                    night_bonus_mode=body.night_bonus_mode,
+                    night_bonus_yen=body.night_bonus_yen,
+                    holiday_night_enabled=body.holiday_night_enabled,
+                    holiday_night_bonus_mode=body.holiday_night_bonus_mode,
+                    holiday_night_multiplier=(
+                        float(body.holiday_night_multiplier) if body.holiday_night_multiplier is not None else None
+                    ),
+                    holiday_night_bonus_yen=body.holiday_night_bonus_yen,
+                    overtime_bonus_mode=body.overtime_bonus_mode,
+                    overtime_bonus_yen=body.overtime_bonus_yen,
                 )
             },
         )
