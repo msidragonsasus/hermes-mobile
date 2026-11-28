@@ -749,7 +749,7 @@ class McpServersViewModel(
         onOpenBrowser: (String) -> Unit,
     ) {
         oauthPollJob?.cancel()
-        _uiState.update { it.copy(toastMessage = "ログイン画面を準備中…") }
+        _uiState.update { it.copy(activeOAuthFlow = null, toastMessage = OAUTH_PREPARING_MESSAGE) }
         viewModelScope.launch {
             val result =
                 withContext(Dispatchers.IO) {
@@ -758,8 +758,9 @@ class McpServersViewModel(
             when (result) {
                 is NetworkResult.Success -> {
                     val flow = result.data
-                    _uiState.update { it.copy(activeOAuthFlow = flow) }
+                    if (finishMcpOAuthFlow(flow)) return@launch
                     flow.authorizationUrl?.let { url ->
+                        _uiState.update { it.copy(activeOAuthFlow = flow, toastMessage = null) }
                         onOpenBrowser(url)
                         startPollingOAuthFlow(flow.flowId)
                     } ?: run {
@@ -792,37 +793,10 @@ class McpServersViewModel(
                     when (result) {
                         is NetworkResult.Success -> {
                             val flow = result.data
-                            _uiState.update { it.copy(activeOAuthFlow = flow) }
-                            when (flow.status) {
-                                "approved", "completed" -> {
-                                    polling = false
-                                    _uiState.update {
-                                        it.copy(
-                                            activeOAuthFlow = null,
-                                            toastMessage = OAUTH_CONNECTED_MESSAGE,
-                                        )
-                                    }
-                                    loadServers()
-                                }
-
-                                "error" -> {
-                                    polling = false
-                                    _uiState.update {
-                                        it.copy(
-                                            activeOAuthFlow = null,
-                                            toastMessage = "ログインを完了できませんでした。もう一度試してください。",
-                                        )
-                                    }
-                                }
-
-                                "authorization_required" -> {
-                                    // Keep polling
-                                }
-
-                                else -> {
-                                    // Check if worker is done or expired
-                                    // Continue polling until status transitions
-                                }
+                            if (finishMcpOAuthFlow(flow)) {
+                                polling = false
+                            } else {
+                                _uiState.update { it.copy(activeOAuthFlow = flow) }
                             }
                         }
 
@@ -832,6 +806,18 @@ class McpServersViewModel(
                     }
                 }
             }
+    }
+
+    private fun finishMcpOAuthFlow(flow: McpOAuthFlowResponse): Boolean {
+        val message =
+            when (flow.status) {
+                "approved", "completed" -> OAUTH_CONNECTED_MESSAGE
+                "error" -> "ログインを完了できませんでした。もう一度試してください。"
+                else -> return false
+            }
+        _uiState.update { it.copy(activeOAuthFlow = null, toastMessage = message) }
+        if (message == OAUTH_CONNECTED_MESSAGE) loadServers()
+        return true
     }
 
     fun dismissOAuthFlow() {
@@ -859,6 +845,7 @@ class McpServersViewModel(
     }
 
     companion object {
+        const val OAUTH_PREPARING_MESSAGE = "ログイン画面を準備中…"
         const val OAUTH_CONNECTED_MESSAGE = "接続しました。"
     }
 

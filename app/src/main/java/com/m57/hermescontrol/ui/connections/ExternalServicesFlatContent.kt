@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DesignServices
@@ -47,6 +48,7 @@ import com.m57.hermescontrol.data.model.McpServer
 import com.m57.hermescontrol.theme.LocalSpacing
 import com.m57.hermescontrol.ui.common.CompactListRow
 import com.m57.hermescontrol.ui.common.EmptyState
+import com.m57.hermescontrol.ui.common.PrimaryPillButton
 import com.m57.hermescontrol.ui.common.SearchBar
 import com.m57.hermescontrol.ui.common.SettingsGroup
 import com.m57.hermescontrol.ui.common.SettingsGroupLabel
@@ -196,8 +198,19 @@ internal fun ExternalServiceDetailContent(
 ) {
     val spacing = LocalSpacing.current
     val servers = state.servers.filter(service::matches)
-    val actions = serviceActions(servers)
-    val status = serviceConnectionState(service, state)
+    val oauthServer = service.oauthServer(servers)
+    val status =
+        if (oauthServer != null && !state.loading) {
+            oauthServer.oauthConnectionState()
+        } else {
+            serviceConnectionState(service, state)
+        }
+    val actions =
+        when {
+            oauthServer == null -> serviceActions(servers)
+            status == ServiceConnectionState.CONNECTED -> serviceActions(listOf(oauthServer))
+            else -> emptyList()
+        }
     var info by rememberSaveable(service.id) { mutableStateOf(false) }
     var allActions by rememberSaveable(service.id) { mutableStateOf(false) }
     val warning = MaterialTheme.colorScheme.error
@@ -232,15 +245,34 @@ internal fun ExternalServiceDetailContent(
             }
         }
 
+        if (oauthServer != null) {
+            Column(
+                modifier = Modifier.padding(top = spacing.md),
+                verticalArrangement = Arrangement.spacedBy(spacing.sm),
+            ) {
+                ConnectionBadge(status)
+                if (status == ServiceConnectionState.NEEDS_ATTENTION) {
+                    Footnote("再認証が必要です。下のボタンからログインしてください。")
+                }
+                PrimaryPillButton(
+                    onClick = onConnect ?: onSetup,
+                    enabled = !state.loading,
+                    modifier = Modifier.testTag("service_connect"),
+                ) {
+                    Text(oauthConnectLabel(service, status))
+                }
+            }
+        }
+
         if (service.id == "gmail") {
-            // Gmail has its own screen; this path stays for older back stacks.
-            SettingsGroupLabel("接続済みアカウント")
+            SettingsGroupLabel("就活・Today用のGmail同期（複数アカウント）")
             SettingsGroup {
                 row {
                     SettingsRow(
-                        title = "Gmailアカウントを管理・追加",
+                        title = "就活・Today用のGmail同期を管理",
                         chevron = true,
                         onClick = onGmail,
+                        maxLines = Int.MAX_VALUE,
                     )
                 }
             }
@@ -258,15 +290,17 @@ internal fun ExternalServiceDetailContent(
             }
         }
 
-        if (googleWorkspace != null && googleWorkspace.canConnect()) {
-            GoogleWorkspaceAccountsSection(
-                googleWorkspace,
-                onAdd = onConnect ?: onSetup,
-                onReconnect = onWorkspaceReconnect,
-                onDisconnect = onWorkspaceDisconnect,
-            )
-        } else {
-            googleWorkspace?.error?.let { Footnote(it) }
+        if (oauthServer == null && googleWorkspace != null && !state.loading) {
+            if (googleWorkspace.canConnect()) {
+                GoogleWorkspaceAccountsSection(
+                    googleWorkspace,
+                    onAdd = onConnect ?: onSetup,
+                    onReconnect = onWorkspaceReconnect,
+                    onDisconnect = onWorkspaceDisconnect,
+                )
+            } else {
+                googleWorkspace.error?.let { Footnote(it) }
+            }
         }
 
         SettingsGroupLabel("接続先")
@@ -289,9 +323,12 @@ internal fun ExternalServiceDetailContent(
                     row { SettingsRow(title = "接続先はまだ登録されていません。") }
                 }
             }
-            servers.forEach { server ->
+            val targets = oauthServer?.let(::listOf) ?: servers
+            targets.forEach { server ->
                 row {
-                    val failing = !server.error.isNullOrBlank() || server.status in setOf("error", "failed")
+                    val failing =
+                        oauthServer == null &&
+                            (!server.error.isNullOrBlank() || server.status in setOf("error", "failed"))
                     SettingsRow(
                         title = server.name,
                         subtitle =
@@ -306,7 +343,7 @@ internal fun ExternalServiceDetailContent(
                     )
                 }
             }
-            if (service.id != "slack") {
+            if (service.id != "slack" && oauthServer == null) {
                 row {
                     // Opens the connect sheet on this page; manual setup lives in the ︙ menu.
                     SettingsRow(
@@ -384,7 +421,8 @@ internal fun ServiceIcon(
             "figma" -> Icons.Default.DesignServices
             "slack" -> Icons.AutoMirrored.Filled.Chat
             "github" -> Icons.Default.Code
-            "notion" -> Icons.Default.Description
+            "docs", "notion" -> Icons.Default.Description
+            "tasks" -> Icons.Default.Checklist
             else -> Icons.Default.Hub
         }
     Icon(icon, contentDescription = null, modifier = Modifier.size(size))

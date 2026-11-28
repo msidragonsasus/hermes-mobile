@@ -85,9 +85,17 @@ internal fun ServiceConnectSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 SettingsServiceMark {
-                    Icon(painterResource(R.drawable.ic_launcher_foreground), contentDescription = "Hermes", Modifier.size(44.dp))
+                    Icon(
+                        painterResource(R.drawable.ic_launcher_foreground),
+                        contentDescription = "Hermes",
+                        Modifier.size(44.dp),
+                    )
                 }
-                Icon(Icons.Default.MoreHoriz, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(
+                    Icons.Default.MoreHoriz,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 SettingsServiceMark { ServiceIcon(service.id, 28.dp) }
             }
             Text(
@@ -120,12 +128,20 @@ internal fun ServiceConnectSheet(
                 }
             }
             status.text?.let {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     if (status.busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     Text(
                         it,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (status.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color =
+                            if (status.error) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                         modifier = Modifier.testTag("connect_sheet_status"),
                     )
                 }
@@ -133,7 +149,10 @@ internal fun ServiceConnectSheet(
             val label = proceedLabel(service, plan)
             when {
                 status.cancellable -> {
-                    TextButton(onClick = onCancel, modifier = Modifier.testTag("connect_sheet_cancel")) { Text("認証を中止") }
+                    TextButton(
+                        onClick = onCancel,
+                        modifier = Modifier.testTag("connect_sheet_cancel"),
+                    ) { Text("認証を中止") }
                 }
 
                 status.done || label == null -> {
@@ -162,8 +181,19 @@ internal fun proceedLabel(
         null -> "確認中…"
         ServiceConnectPlan.GoogleAccount, ServiceConnectPlan.GoogleWorkspace -> "Googleに進む"
         ServiceConnectPlan.SlackLogin -> "Slackに進む"
-        is ServiceConnectPlan.SignIn, is ServiceConnectPlan.Install -> "${service.name}に進む"
+        is ServiceConnectPlan.SignIn -> if (service.id in GOOGLE_OAUTH_SERVICES) "Googleに進む" else "${service.name}に進む"
+        is ServiceConnectPlan.Install -> "${service.name}に進む"
         is ServiceConnectPlan.ServerManaged, is ServiceConnectPlan.Unavailable -> null
+    }
+
+internal fun oauthConnectLabel(
+    service: ExternalService,
+    status: ServiceConnectionState,
+): String =
+    when (status) {
+        ServiceConnectionState.NEEDS_ATTENTION -> "再認証する"
+        ServiceConnectionState.CONNECTED -> "再接続"
+        else -> if (service.id in GOOGLE_OAUTH_SERVICES) "Googleで接続する" else "接続する"
     }
 
 internal fun connectNotes(
@@ -173,21 +203,42 @@ internal fun connectNotes(
     listOfNotNull(
         "Hermesが${service.summary}ために使います。",
         when (plan) {
-            null -> "接続方法を確認しています。"
-            ServiceConnectPlan.GoogleAccount -> "Googleでアカウントを選び、メールの読み取りだけを許可します。接続しただけではメールを取得しません。"
-            ServiceConnectPlan.GoogleWorkspace ->
+            null -> {
+                "接続方法を確認しています。"
+            }
+
+            ServiceConnectPlan.GoogleAccount -> {
+                "Googleでアカウントを選び、メールの読み取りだけを許可します。接続しただけではメールを取得しません。"
+            }
+
+            ServiceConnectPlan.GoogleWorkspace -> {
                 "Googleでアカウントを選び、カレンダー・ドライブ・ドキュメントの利用を許可します。カレンダーとドライブは同じ接続を使います。"
-            ServiceConnectPlan.SlackLogin -> "ブラウザでSlackにログインし、ワークスペースを選んで許可します。"
-            is ServiceConnectPlan.SignIn -> "ブラウザで${service.name}のログイン画面が開きます。許可した範囲だけをHermesが使います。"
-            is ServiceConnectPlan.Install ->
+            }
+
+            ServiceConnectPlan.SlackLogin -> {
+                "ブラウザでSlackにログインし、ワークスペースを選んで許可します。"
+            }
+
+            is ServiceConnectPlan.SignIn -> {
+                val provider = if (service.id in GOOGLE_OAUTH_SERVICES) "Google" else service.name
+                "ブラウザで${provider}のログイン画面が開きます。許可した範囲だけをHermesが使います。"
+            }
+
+            is ServiceConnectPlan.Install -> {
                 if (plan.signInAfter) {
                     "Hermesサーバーに接続先を準備し、そのまま${service.name}のログイン画面を開きます。"
                 } else {
                     "Hermesサーバーに接続先を準備します。"
                 }
-            is ServiceConnectPlan.ServerManaged ->
+            }
+
+            is ServiceConnectPlan.ServerManaged -> {
                 "Hermesサーバー上の接続（${plan.server.name}）で使えるようになっています。アプリからのログインはありません。"
-            is ServiceConnectPlan.Unavailable -> plan.reason
+            }
+
+            is ServiceConnectPlan.Unavailable -> {
+                plan.reason
+            }
         },
         "接続情報はHermesサーバーに保存します。接続はあとから解除できます。"
             .takeIf { plan !is ServiceConnectPlan.Unavailable && plan !is ServiceConnectPlan.ServerManaged },

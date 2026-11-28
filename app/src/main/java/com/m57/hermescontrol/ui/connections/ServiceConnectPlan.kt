@@ -40,6 +40,8 @@ internal fun McpServer.usesOAuth(): Boolean = auth.equals("oauth", ignoreCase = 
 
 internal fun McpCatalogEntry.usesOAuth(): Boolean = authType.equals("oauth", ignoreCase = true)
 
+internal val GOOGLE_OAUTH_SERVICES = setOf("gmail", "calendar", "drive", "docs", "tasks")
+
 internal fun serviceConnectPlan(
     service: ExternalService,
     servers: List<McpServer>,
@@ -47,11 +49,11 @@ internal fun serviceConnectPlan(
     catalogFailed: Boolean = false,
     googleWorkspaceReady: Boolean = false,
 ): ServiceConnectPlan {
+    service.oauthServer(servers)?.let { return ServiceConnectPlan.SignIn(it) }
     if (service.id == "gmail") return ServiceConnectPlan.GoogleAccount
     if (service.id in GOOGLE_WORKSPACE_SERVICES && googleWorkspaceReady) return ServiceConnectPlan.GoogleWorkspace
     if (service.id == "slack") return ServiceConnectPlan.SlackLogin
     val matched = servers.filter(service::matches)
-    matched.firstOrNull { it.usesOAuth() }?.let { return ServiceConnectPlan.SignIn(it) }
     val entry =
         catalog.firstOrNull { service.matches(it) && !it.installed && servers.none { s -> s.name == it.name } }
     if (entry != null) return ServiceConnectPlan.Install(entry, entry.usesOAuth())

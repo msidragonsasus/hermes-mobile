@@ -1,5 +1,6 @@
 package com.m57.hermescontrol.ui.connections
 
+import com.m57.hermescontrol.data.model.McpOAuthFlowResponse
 import com.m57.hermescontrol.data.model.McpServersResponse
 import com.m57.hermescontrol.data.remote.OkHttpProvider
 import kotlinx.serialization.SerializationException
@@ -49,5 +50,32 @@ class McpServerWireTest {
                 """{"servers":[{"name":"test","enabled":true,"tools":123}]}""",
             )
         }
+    }
+
+    @Test fun standardDashboardOAuthSnapshotDecodes() {
+        val standard =
+            OkHttpProvider.json.decodeFromString<McpOAuthFlowResponse>(
+                """{"flow_id":"remote","server_name":"google-gmail","status":"authorization_required",
+                "authorization_url":"https://example.test/login"}""",
+            )
+        assertEquals(
+            McpOAuthFlowResponse("remote", "google-gmail", "authorization_required", "https://example.test/login"),
+            standard,
+        )
+    }
+
+    @Test fun configurationOnlyOAuthInventoryDoesNotConfirmConnection() {
+        val result =
+            OkHttpProvider.json.decodeFromString<McpServersResponse>(
+                """{"servers":[{"name":"google-docs","transport":"http","enabled":true,"auth":"oauth",
+                "tools":{"include":["get_document"]}}]}""",
+            )
+        assertEquals(
+            ServiceConnectionState.NEEDS_ATTENTION,
+            serviceConnectionState(
+                requireNotNull(externalService("docs")),
+                ExternalServicesState(loading = false, servers = result.servers),
+            ),
+        )
     }
 }

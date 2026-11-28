@@ -22,6 +22,7 @@ import com.m57.hermescontrol.SettingsGoogleConnection
 import com.m57.hermescontrol.data.local.AppScope
 import com.m57.hermescontrol.ui.common.EmptyState
 import com.m57.hermescontrol.ui.common.HermesScaffold
+import com.m57.hermescontrol.ui.common.LoadingState
 import com.m57.hermescontrol.ui.common.NavIcon
 import com.m57.hermescontrol.ui.mcp.McpServersViewModel
 
@@ -57,12 +58,25 @@ fun ExternalServicesScreen() {
 
 @Composable
 fun ExternalServiceDetailScreen(serviceId: String) {
-    if (serviceId == "gmail") {
-        // One Gmail management screen: accounts, permission and features live there.
-        GoogleConnectionScreen()
+    val model = servicesModel()
+    val state by model.state.collectAsStateWithLifecycle()
+    LaunchedEffect(model, serviceId) { model.refresh() }
+    val service = externalService(serviceId)
+    if (serviceId == "gmail" && service?.oauthServer(state.servers) == null) {
+        if (!state.hasLoaded) {
+            HermesScaffold(
+                title = { Text("Gmail") },
+                navigationIcon = NavIcon.Back { NavigationController.goBack() },
+                drawerGesturesEnabled = false,
+            ) {
+                LoadingState()
+            }
+        } else {
+            GoogleConnectionScreen()
+        }
         return
     }
-    ExternalServiceManagementScreen(serviceId)
+    ExternalServiceManagementScreen(serviceId, service, state, model)
 }
 
 /** Only https provider pages are opened from the connect sheet. */
@@ -75,11 +89,13 @@ private fun openHttps(
 }
 
 @Composable
-private fun ExternalServiceManagementScreen(serviceId: String) {
-    val model = servicesModel()
-    val state by model.state.collectAsStateWithLifecycle()
-    LaunchedEffect(model, serviceId) { model.refresh() }
-    val service = externalService(serviceId)
+private fun ExternalServiceManagementScreen(
+    serviceId: String,
+    service: ExternalService?,
+    state: ExternalServicesState,
+    model: ExternalServicesViewModel,
+) {
+    val oauthServer = service?.oauthServer(state.servers)
     val context = LocalContext.current
     val scope = AppScope.connectionKey()
     val slack =
@@ -92,7 +108,7 @@ private fun ExternalServiceManagementScreen(serviceId: String) {
         }
     val slackState = slack?.state?.collectAsStateWithLifecycle()?.value
     val workspace =
-        if (serviceId in GOOGLE_WORKSPACE_SERVICES) {
+        if (serviceId in GOOGLE_WORKSPACE_SERVICES && oauthServer == null) {
             viewModel<GoogleWorkspaceViewModel>(key = "google-workspace:$scope") {
                 GoogleWorkspaceViewModel(DashboardGoogleWorkspaceRepository(scope))
             }
@@ -112,20 +128,34 @@ private fun ExternalServiceManagementScreen(serviceId: String) {
     var sheetOpen by rememberSaveable(serviceId) { mutableStateOf(false) }
     var pendingSignIn by remember(serviceId) { mutableStateOf<String?>(null) }
     LaunchedEffect(sheetOpen) {
-        if (sheetOpen && serviceId != "slack") {
+        if (sheetOpen && oauthServer == null && serviceId != "slack") {
             mcp.loadServers()
             mcp.loadCatalog()
         }
     }
-    val servers = mcpState.servers.ifEmpty { state.servers }
+    val connectPlan =
+        service?.let {
+            serviceConnectPlan(
+                it,
+                state.servers,
+                mcpState.catalogEntries,
+                catalogFailed = mcpState.catalogError != null,
+                googleWorkspaceReady = workspaceState?.canConnect() == true,
+            )
+        }
     val plan =
         when {
-            service == null -> null
-            serviceId == "slack" -> ServiceConnectPlan.SlackLogin
-            workspaceState?.canConnect() == true -> ServiceConnectPlan.GoogleWorkspace
+            connectPlan is ServiceConnectPlan.SignIn ||
+                connectPlan == ServiceConnectPlan.GoogleWorkspace ||
+                connectPlan == ServiceConnectPlan.SlackLogin -> connectPlan
+
+            state.loading -> null
+
             workspace != null && workspaceState?.loaded != true -> null
+
             mcpState.catalogLoading || (mcpState.isLoading && mcpState.servers.isEmpty()) -> null
-            else -> serviceConnectPlan(service, servers, mcpState.catalogEntries, mcpState.catalogError != null)
+
+            else -> connectPlan
         }
     LaunchedEffect(plan) {
         val install = plan as? ServiceConnectPlan.Install ?: return@LaunchedEffect
@@ -135,6 +165,9 @@ private fun ExternalServiceManagementScreen(serviceId: String) {
         ) {
             mcp.beginCatalogSetup(install.entry)
         }
+    }
+    LaunchedEffect(mcpState.lastAddedServerName) {
+        if (mcpState.lastAddedServerName != null) model.refresh()
     }
     // After installing an OAuth entry, go straight on to its sign-in.
     LaunchedEffect(mcpState.lastAddedServerName, mcpState.servers) {
@@ -180,6 +213,10 @@ private fun ExternalServiceManagementScreen(serviceId: String) {
 
             mcpState.activeOAuthFlow != null -> {
                 ConnectSheetStatus("ブラウザでログインして許可してください。", busy = true, cancellable = true)
+            }
+
+            mcpState.toastMessage == McpServersViewModel.OAUTH_PREPARING_MESSAGE -> {
+                ConnectSheetStatus(mcpState.toastMessage, busy = true)
             }
 
             mcpState.toastMessage == McpServersViewModel.OAUTH_CONNECTED_MESSAGE -> {

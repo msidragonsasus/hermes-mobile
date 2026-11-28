@@ -28,21 +28,35 @@ internal val externalServices =
             "Gmail",
             "メールを探す・内容を確認する",
             listOf("企業から届いたメールを確認", "必要なメールを探して要約"),
-            setOf("gmail", "google-gmail"),
+            setOf("gmail", "google-gmail", "gmail-mcp"),
         ),
         ExternalService(
             "calendar",
             "Google カレンダー",
             "予定を調べる・日程を整理する",
             listOf("今週の予定を確認", "日程調整に必要な予定を調べる"),
-            setOf("calendar", "google-calendar", "gcal", "google-workspace", "google-workspace-mcp"),
+            setOf("calendar", "google-calendar", "gcal", "google-workspace", "google-workspace-mcp", "workspace-mcp"),
         ),
         ExternalService(
             "drive",
             "Google Drive",
             "ファイルを探す・資料を読み解く",
             listOf("関連する資料を検索", "文書を読んで要点を整理"),
-            setOf("drive", "google-drive", "gdrive", "google-workspace", "google-workspace-mcp"),
+            setOf("drive", "google-drive", "gdrive", "google-workspace", "google-workspace-mcp", "workspace-mcp"),
+        ),
+        ExternalService(
+            "docs",
+            "Google ドキュメント",
+            "ドキュメントを読む・作成する",
+            listOf("ドキュメントの要点をまとめる", "メモをもとに議事録の下書きを作る"),
+            setOf("docs", "google-docs", "gdocs"),
+        ),
+        ExternalService(
+            "tasks",
+            "Google ToDo",
+            "タスクを確認・追加・整理する",
+            listOf("期限が近いタスクを確認", "打ち合わせの宿題をタスクに追加"),
+            setOf("tasks", "google-tasks", "gtasks"),
         ),
         ExternalService(
             "figma",
@@ -82,11 +96,23 @@ internal val externalServices =
     )
 
 /** Match explicit names only. A URL, an env value, or an English description is not identity. */
-internal fun ExternalService.matches(server: McpServer): Boolean = server.name.lowercase().replace('_', '-') in aliases
+internal fun ExternalService.matches(server: McpServer): Boolean = server.name.normalizedServiceName() in aliases
 
 /** Catalog entries use the same explicit identity rules as configured connections. */
-internal fun ExternalService.matches(entry: McpCatalogEntry): Boolean =
-    entry.name.lowercase().replace('_', '-') in aliases
+internal fun ExternalService.matches(entry: McpCatalogEntry): Boolean = entry.name.normalizedServiceName() in aliases
+
+private fun String.normalizedServiceName(): String = lowercase().replace('_', '-')
+
+/** Prefer the official Google connection when an older per-service OAuth alias is also registered. */
+internal fun ExternalService.oauthServer(servers: List<McpServer>): McpServer? {
+    // Slack has its own validated login and account management API.
+    if (id == "slack") return null
+    val matched = servers.filter { matches(it) && it.usesOAuth() }
+    return matched.firstOrNull { it.isOfficialGoogleServer(id) } ?: matched.firstOrNull()
+}
+
+private fun McpServer.isOfficialGoogleServer(serviceId: String): Boolean =
+    name.normalizedServiceName() == "google-$serviceId"
 
 internal fun externalService(id: String): ExternalService? = externalServices.find { it.id == id }
 
@@ -96,6 +122,7 @@ internal data class ExternalServicesState(
     val gmail: GoogleConnectionStatus? = null,
     val mcpError: Boolean = false,
     val gmailError: Boolean = false,
+    val hasLoaded: Boolean = !loading,
 )
 
 internal interface ExternalServicesRepository {
@@ -131,8 +158,9 @@ internal class ExternalServicesViewModel(
     fun refresh() {
         if (refreshing) return
         refreshing = true
-        // Old accounts must never be presented as currently connected after a failed refresh.
-        mutableState.value = ExternalServicesState()
+        // Keep the detail route stable while refreshing. A failed read clears its inventory.
+        val previous = mutableState.value
+        mutableState.value = ExternalServicesState(servers = previous.servers, hasLoaded = previous.hasLoaded)
         viewModelScope.launch {
             try {
                 val servers = async { read { repository.servers() } }
@@ -180,8 +208,8 @@ internal fun serviceConnectionState(
     state: ExternalServicesState,
 ): ServiceConnectionState {
     if (state.loading) return ServiceConnectionState.CHECKING
-    val servers = state.servers.filter(service::matches)
-    if (service.id == "gmail" && !state.gmailError) {
+    val oauthServer = service.oauthServer(state.servers)
+    if (service.id == "gmail" && oauthServer?.isOfficialGoogleServer(service.id) != true && !state.gmailError) {
         val google = state.gmail
         if (google?.accounts?.any { it.state != "connected" } == true || google?.state == "reauth_required") {
             return ServiceConnectionState.NEEDS_ATTENTION
@@ -190,6 +218,8 @@ internal fun serviceConnectionState(
             return ServiceConnectionState.CONNECTED
         }
     }
+    if (oauthServer != null) return oauthServer.oauthConnectionState()
+    val servers = state.servers.filter(service::matches)
     if (servers.any { it.enabled && (!it.error.isNullOrBlank() || it.status in setOf("error", "failed")) }) {
         return ServiceConnectionState.NEEDS_ATTENTION
     }
@@ -198,6 +228,22 @@ internal fun serviceConnectionState(
     if (state.mcpError || (service.id == "gmail" && state.gmailError)) return ServiceConnectionState.UNKNOWN
     return ServiceConnectionState.NOT_CONFIGURED
 }
+
+internal fun McpServer.oauthConnectionState(): ServiceConnectionState =
+    when {
+        !enabled -> {
+            ServiceConnectionState.DISABLED
+        }
+
+        status.equals("connected", ignoreCase = true) && error.isNullOrBlank() &&
+            tools.orEmpty().any { it.isNotBlank() } -> {
+            ServiceConnectionState.CONNECTED
+        }
+
+        else -> {
+            ServiceConnectionState.NEEDS_ATTENTION
+        }
+    }
 
 /** Never show credentials, URL parameters, paths, or fragments in a catalog card. */
 internal fun connectionHost(url: String?): String? =

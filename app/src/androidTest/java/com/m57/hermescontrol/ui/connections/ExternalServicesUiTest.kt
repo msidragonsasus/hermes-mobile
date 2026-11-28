@@ -76,7 +76,7 @@ class ExternalServicesUiTest {
 
     @Test fun defaultCatalogFitsSixServiceRows() {
         render()
-        listOf("gmail", "calendar", "drive", "figma", "slack", "dropbox").forEach {
+        listOf("gmail", "calendar", "drive", "docs", "tasks", "figma").forEach {
             compose.onNodeWithTag("service_$it").assertIsDisplayed()
         }
     }
@@ -98,6 +98,68 @@ class ExternalServicesUiTest {
         capture("detail-figma-light")
         compose.onNodeWithText("Figmaを接続").performScrollTo().performClick()
         assertEquals(true, setup)
+    }
+
+    @Test fun gmailRemoteReauthenticationAndCareerSyncAreSeparateActionsAtLargeText() {
+        var oauthOpens = 0
+        var careerOpens = 0
+        val cliError = "OAuthNonInteractiveError: hermes mcp login google-gmail"
+        val server = McpServer("google-gmail", enabled = true, auth = "oauth", status = "parked", error = cliError)
+        compose.setContent {
+            HermesControlTheme(themePreference = ThemePreference.DARK) {
+                val density = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(density.density, 2f)) {
+                    HermesScaffold(title = {}, drawerGesturesEnabled = false) {
+                        ExternalServiceDetailContent(
+                            service = requireNotNull(externalService("gmail")),
+                            state = fixture.copy(servers = listOf(server)),
+                            onGmail = { careerOpens++ },
+                            onOpenServer = {},
+                            onSetup = {},
+                            onConnect = { oauthOpens++ },
+                        )
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText(cliError, substring = true).assertDoesNotExist()
+        compose.onNodeWithText("再認証が必要です。下のボタンからログインしてください。").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("再認証する").performScrollTo().performClick()
+        compose.onNodeWithText("就活・Today用のGmail同期を管理").performScrollTo().performClick()
+        assertEquals(1, oauthOpens)
+        assertEquals(1, careerOpens)
+    }
+
+    @Test fun remoteCalendarShowsReconnectAndHidesWorkspaceAccounts() {
+        val server =
+            McpServer(
+                "google-calendar",
+                enabled = true,
+                auth = "oauth",
+                status = "connected",
+                tools = listOf("get_event"),
+            )
+        compose.setContent {
+            HermesControlTheme(themePreference = ThemePreference.LIGHT) {
+                HermesScaffold(title = {}, drawerGesturesEnabled = false) {
+                    ExternalServiceDetailContent(
+                        service = requireNotNull(externalService("calendar")),
+                        state = fixture.copy(servers = listOf(server, McpServer("workspace-mcp", enabled = true))),
+                        onGmail = {},
+                        onOpenServer = {},
+                        onSetup = {},
+                        googleWorkspace =
+                            GoogleWorkspaceUiState(
+                                status = fixture.gmail?.copy(can_add = true),
+                                loaded = true,
+                            ),
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("接続済み").assertIsDisplayed()
+        compose.onNodeWithText("再接続").assertIsDisplayed()
+        compose.onNodeWithTag("workspace_accounts").assertDoesNotExist()
     }
 
     @Test fun connectionSettingsLargeTextPreview() {
