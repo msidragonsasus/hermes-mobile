@@ -116,7 +116,13 @@ internal fun migrateAgentStack(stack: List<NavKey>): List<NavKey> =
 internal object ShellResume {
     private val destinations: Map<String, NavKey> get() =
         (
-            ShellTab.primary.map { it.root } + listOf(CareerScreenKey, PcPowerScreenKey, AdvancedScreen) +
+            ShellTab.primary.map { it.root } +
+                listOf(
+                    CareerScreenKey,
+                    PcPowerScreenKey,
+                    com.m57.hermescontrol.calendar.CalendarScreenKey,
+                    AdvancedScreen,
+                ) +
                 ScreenRegistry.ALL_SCREENS.map { it.key }
         ).associateBy { it.toString() }
 

@@ -263,6 +263,8 @@ object ScreenRegistry {
                     .CareerContribution(),
                 com.m57.hermescontrol.pcpower
                     .PcPowerContribution(),
+                com.m57.hermescontrol.calendar
+                    .CalendarContribution(),
                 com.m57.hermescontrol.terminal
                     .TerminalContribution(),
                 com.m57.hermescontrol.worker

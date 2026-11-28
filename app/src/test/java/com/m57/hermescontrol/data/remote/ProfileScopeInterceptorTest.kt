@@ -135,6 +135,7 @@ class ProfileScopeInterceptorTest {
                 "api/plugins/pc-power/status",
                 "api/plugins/mobile-terminal/sessions",
                 "api/plugins/today_home/plan",
+                "api/plugins/hermes_calendar/month",
                 "api/plugins/mobile_worker/escrow",
                 "api/plugins/mobile_worker/inbox",
                 "api/connections/google-workspace",

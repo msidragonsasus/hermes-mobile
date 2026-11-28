@@ -90,6 +90,16 @@ interface HomeDao {
     }
 
     @Transaction
+    suspend fun cacheCalendar(
+        scope: String,
+        metadata: String,
+    ) {
+        saveProvider(
+            (provider(scope, "hermes_calendar") ?: HomeProviderRow(scope, "hermes_calendar")).copy(metadata = metadata),
+        )
+    }
+
+    @Transaction
     suspend fun setEnabled(
         scope: String,
         provider: String,

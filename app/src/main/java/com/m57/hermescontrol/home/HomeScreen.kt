@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,6 +72,7 @@ fun HomeScreen() {
     val scope = remember(auth, epoch) { AppScope.connectionKey() }
     val chatScope = remember(auth, profile, epoch) { AuthManager.uiPreferenceScope() }
     val today = rememberTodayPlanState(scope, repository)
+    val calendar = com.m57.hermescontrol.calendar.rememberHomeCalendarSource(scope, repository)
     val career = remember(scope, repository) { HomeCareerSource(scope, app, repository) }
     val rows by remember(scope) { repository.dao.observe(scope) }.collectAsState(emptyList())
     val reads by remember(scope) { repository.dao.reads(scope) }.collectAsState(emptyList())
@@ -97,8 +99,12 @@ fun HomeScreen() {
     var showSettingsSheet by rememberSaveable(scope) { mutableStateOf(false) }
     var settingsError by remember(scope) { mutableStateOf<String?>(null) }
     val careerVisible = providers.firstOrNull { it.scope == scope && it.provider == "career" }?.enabled != false
+    val calendarVisible =
+        providers
+            .firstOrNull { it.scope == scope && it.provider == com.m57.hermescontrol.calendar.HOME_CALENDAR_PROVIDER }
+            ?.enabled != false
     val chatVisible = chatProviders.firstOrNull { it.scope == chatScope && it.provider == "chat" }?.enabled != false
-    val reloadKey = HomeReloadKey(epoch, linkState == LinkState.CONNECTED, careerVisible, manualToken)
+    val reloadKey = HomeReloadKey(epoch, linkState == LinkState.CONNECTED, careerVisible, calendarVisible, manualToken)
     var isManualRefreshing by remember(scope, reloadKey) { mutableStateOf(false) }
     HomeRefreshEffect(
         scope = scope,
@@ -106,6 +112,7 @@ fun HomeScreen() {
         lifecycle = LocalLifecycleOwner.current.lifecycle,
         today = today,
         loadCareer = career::load,
+        loadCalendar = calendar::load,
         refreshWorker = worker::refreshAndAwait,
         onManualRefreshChanged = { isManualRefreshing = it },
         onPoll = { now = it },
@@ -148,6 +155,9 @@ fun HomeScreen() {
         }
     val retry: () -> Unit = { manualToken++ }
     val connectionSettings: () -> Unit = { NavigationController.navigateTo(SettingsConnection) }
+    val openCalendar: () -> Unit = {
+        NavigationController.navigateTo(com.m57.hermescontrol.calendar.CalendarScreenKey)
+    }
     HermesScaffold(
         title = { Text("ホーム") },
         drawerGesturesEnabled = false,
@@ -159,6 +169,9 @@ fun HomeScreen() {
         showRefreshAction = false,
         actions = {
             HomeUpdateAction(updateCandidate?.versionName, updater::openUpdateDialog)
+            IconButton(onClick = openCalendar, modifier = Modifier.testTag("home_open_calendar")) {
+                Icon(Icons.Outlined.CalendarMonth, contentDescription = "カレンダー")
+            }
             IconButton(onClick = { showSettingsSheet = true }, modifier = Modifier.testTag("home_settings")) {
                 Icon(Icons.Outlined.Tune, contentDescription = "ホームの設定")
             }
@@ -210,6 +223,20 @@ fun HomeScreen() {
                     onReload = retry,
                 )
             },
+            calendar =
+                if (calendarVisible) {
+                    { first ->
+                        com.m57.hermescontrol.calendar.HomeCalendarSection(
+                            month = calendar.month,
+                            failure = calendar.failure,
+                            today = now.atZone(ZoneId.of("Asia/Tokyo")).toLocalDate(),
+                            first = first,
+                            onOpenCalendar = openCalendar,
+                        )
+                    }
+                } else {
+                    null
+                },
             threadTitles = career.threadTitles,
         )
     }
@@ -221,6 +248,7 @@ fun HomeScreen() {
             careerVisible = careerVisible,
             careerEnabled = career.careerEnabled,
             metadata = metadata,
+            calendarVisible = calendarVisible,
             onProviderChange = { id, enabled ->
                 coroutine.launch {
                     try {
@@ -259,6 +287,7 @@ internal fun HomeFeedContent(
     subagentCount: Int = 0,
     onOpenWork: () -> Unit = {},
     today: (@Composable (focusOccupied: Boolean, timeline: List<HomeTimelineItem>) -> Unit)? = null,
+    calendar: (@Composable (first: Boolean) -> Unit)? = null,
     threadTitles: Map<String, String> = emptyMap(),
 ) {
     var expandDecisions by rememberSaveable(scope) { mutableStateOf(false) }
@@ -420,8 +449,11 @@ internal fun HomeFeedContent(
         if (today != null) {
             item(key = "today_plan") { today(decisionFocus != null || careerFocus != null, timeline) }
         }
+        if (calendar != null) {
+            item(key = "home_calendar") { calendar(today == null) }
+        }
         if (hasActions) {
-            item(key = "actions_heading") { HomeSectionHeader("対応が必要", first = today == null) }
+            item(key = "actions_heading") { HomeSectionHeader("対応が必要", first = today == null && calendar == null) }
             val groups = homeActionGroups(remainingActions)
             val visibleGroups = if (expandActions) groups else groups.take(5)
             visibleGroups.forEach { group ->

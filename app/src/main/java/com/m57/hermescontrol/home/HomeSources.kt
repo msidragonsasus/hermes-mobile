@@ -92,6 +92,7 @@ internal data class HomeReloadKey(
     val epoch: Long,
     val connected: Boolean,
     val careerVisible: Boolean,
+    val calendarVisible: Boolean = true,
     val manualToken: Int,
 )
 
@@ -102,6 +103,7 @@ internal fun HomeRefreshEffect(
     lifecycle: Lifecycle,
     today: TodayPlanState,
     loadCareer: suspend (Boolean) -> Unit,
+    loadCalendar: suspend (Boolean) -> Unit = {},
     refreshWorker: suspend () -> Unit,
     onManualRefreshChanged: (Boolean) -> Unit,
     onPoll: (Instant) -> Unit,
@@ -130,6 +132,7 @@ internal fun HomeRefreshEffect(
                     coroutineScope {
                         launch { today.load(userInitiated = manual) }
                         launch { loadCareer(reloadKey.careerVisible) }
+                        launch { loadCalendar(reloadKey.calendarVisible) }
                         launch { refreshWorker() }
                     }
                 } finally {

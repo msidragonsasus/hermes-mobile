@@ -223,6 +223,31 @@ interface HermesApiService {
         @Body request: com.m57.hermescontrol.home.TodayInterest,
     ): com.m57.hermescontrol.home.TodayPlan
 
+    @GET("api/plugins/hermes_calendar/month")
+    suspend fun calendarMonth(
+        @Query("profile") profile: String,
+        @Query("month") month: String,
+    ): com.m57.hermescontrol.calendar.CalendarMonthResponse
+
+    @POST("api/plugins/hermes_calendar/entries")
+    suspend fun addCalendarEntry(
+        @Query("profile") profile: String,
+        @Body request: com.m57.hermescontrol.calendar.CalendarEntryRequest,
+    ): com.m57.hermescontrol.calendar.CalendarEntryResponse
+
+    @PUT("api/plugins/hermes_calendar/entries/{id}")
+    suspend fun editCalendarEntry(
+        @Query("profile") profile: String,
+        @Path("id") id: String,
+        @Body request: com.m57.hermescontrol.calendar.CalendarEntryRequest,
+    ): com.m57.hermescontrol.calendar.CalendarEntryResponse
+
+    @DELETE("api/plugins/hermes_calendar/entries/{id}")
+    suspend fun deleteCalendarEntry(
+        @Query("profile") profile: String,
+        @Path("id") id: String,
+    ): com.m57.hermescontrol.calendar.CalendarDeleteResponse
+
     @GET("api/plugins/career/home")
     suspend fun careerHome(
         @Query("profile") profile: String,

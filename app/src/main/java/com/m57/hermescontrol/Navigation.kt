@@ -157,6 +157,10 @@ private fun appEntryProvider(
         com.m57.hermescontrol.pcpower
             .PcPowerScreen()
     }
+    entry<com.m57.hermescontrol.calendar.CalendarScreenKey> {
+        com.m57.hermescontrol.calendar
+            .CalendarScreen()
+    }
     entry<com.m57.hermescontrol.terminal.TerminalScreenKey> {
         com.m57.hermescontrol.terminal
             .TerminalScreen()

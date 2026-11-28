@@ -49,6 +49,7 @@ internal fun HomeSettingsSheet(
     careerEnabled: Boolean,
     metadata: HomePage?,
     onProviderChange: (String, Boolean) -> Unit,
+    calendarVisible: Boolean = true,
     saveSettings: suspend (TodaySettings) -> TodaySaveResult = today::save,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
@@ -70,6 +71,20 @@ internal fun HomeSettingsSheet(
             Text("ホームの設定", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 16.dp))
             SettingsGroupLabel("ホームに表示するApp")
             SettingsGroup {
+                row {
+                    SettingsRow(
+                        "カレンダー",
+                        subtitle = "予定・シフトをホームに表示",
+                        checked = calendarVisible,
+                        onCheckedChange = {
+                            onProviderChange(
+                                com.m57.hermescontrol.calendar.HOME_CALENDAR_PROVIDER,
+                                it,
+                            )
+                        },
+                        modifier = Modifier.testTag("home_show_calendar"),
+                    )
+                }
                 row {
                     SettingsRow(
                         "チャット",
