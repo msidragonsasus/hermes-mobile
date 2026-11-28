@@ -169,6 +169,14 @@ class GoogleRemoteMcpConnectionsTest {
         assertEquals("再接続", oauthConnectLabel(docs, ServiceConnectionState.CONNECTED))
     }
 
+    @Test fun googleConnectNotesExplainUnifiedLoginAndGmailIsNotLimitedToCareer() {
+        val gmail = requireNotNull(externalService("gmail"))
+        assertFalse(gmail.summary.contains("就活"))
+        assertTrue(gmail.examples.none { it.contains("企業") || it.contains("就活") })
+        val notes = connectNotes(gmail, ServiceConnectPlan.SignIn(oauthServer("google-gmail")))
+        assertTrue(notes.any { "まとめて" in it && "カレンダー" in it })
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun gmailKeepsItsRouteDuringRefreshAndDropsTheInventoryOnFailure() =

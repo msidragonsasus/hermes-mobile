@@ -100,11 +100,16 @@ class ExternalServicesUiTest {
         assertEquals(true, setup)
     }
 
-    @Test fun gmailRemoteReauthenticationAndCareerSyncAreSeparateActionsAtLargeText() {
+    @Test fun gmailRemoteReauthenticationAndInlineAccountsWorkTogetherAtLargeText() {
         var oauthOpens = 0
-        var careerOpens = 0
+        var addedAccount = false
         val cliError = "OAuthNonInteractiveError: hermes mcp login google-gmail"
         val server = McpServer("google-gmail", enabled = true, auth = "oauth", status = "parked", error = cliError)
+        val gmailFixture =
+            fixture.copy(
+                servers = listOf(server),
+                gmail = fixture.gmail?.copy(can_add = true, multi_account = true),
+            )
         compose.setContent {
             HermesControlTheme(themePreference = ThemePreference.DARK) {
                 val density = LocalDensity.current
@@ -112,22 +117,26 @@ class ExternalServicesUiTest {
                     HermesScaffold(title = {}, drawerGesturesEnabled = false) {
                         ExternalServiceDetailContent(
                             service = requireNotNull(externalService("gmail")),
-                            state = fixture.copy(servers = listOf(server)),
-                            onGmail = { careerOpens++ },
+                            state = gmailFixture,
+                            onGmail = {},
                             onOpenServer = {},
                             onSetup = {},
                             onConnect = { oauthOpens++ },
+                            onGmailConnect = { addedAccount = true },
                         )
                     }
                 }
             }
         }
         compose.onNodeWithText(cliError, substring = true).assertDoesNotExist()
+        compose.onNodeWithText("就活・Today用のGmail同期を管理").assertDoesNotExist()
         compose.onNodeWithText("再認証が必要です。下のボタンからログインしてください。").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("再認証する").performScrollTo().performClick()
-        compose.onNodeWithText("就活・Today用のGmail同期を管理").performScrollTo().performClick()
+        compose.onNodeWithText("demo@example.test").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("google_connect").performScrollTo().performClick()
+        compose.onNodeWithTag("connect_sheet_proceed").performClick()
         assertEquals(1, oauthOpens)
-        assertEquals(1, careerOpens)
+        assertEquals(true, addedAccount)
     }
 
     @Test fun remoteCalendarShowsReconnectAndHidesWorkspaceAccounts() {

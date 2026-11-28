@@ -118,6 +118,17 @@ private fun ExternalServiceManagementScreen(
     val workspaceState = workspace?.state?.collectAsStateWithLifecycle()?.value
     LaunchedEffect(workspace) { workspace?.refresh() }
     val workspaceConnect = workspace?.let { rememberGoogleWorkspaceConnect(it) }
+    val gmail =
+        if (serviceId == "gmail") {
+            viewModel<GoogleConnectionViewModel>(key = "google-connection:$scope") {
+                GoogleConnectionViewModel(DashboardGoogleConnectionRepository(scope))
+            }
+        } else {
+            null
+        }
+    val gmailState = gmail?.state?.collectAsStateWithLifecycle()?.value
+    val gmailConnect = gmail?.let { rememberGoogleAccountConnect(it) }
+    LaunchedEffect(gmail) { gmail?.refresh() }
     LaunchedEffect(slack) { slack?.refresh() }
     DisposableEffect(slack) { onDispose { slack?.cancel() } }
 
@@ -237,9 +248,10 @@ private fun ExternalServiceManagementScreen(
         title = { if (service == null) Text("外部サービス") },
         navigationIcon = NavIcon.Back { NavigationController.goBack() },
         drawerGesturesEnabled = false,
-        isRefreshing = state.loading,
+        isRefreshing = state.loading || gmailState?.busy == true,
         onRefresh = {
             model.refresh()
+            gmail?.refresh()
             slack?.refresh()
             workspace?.refresh()
         },
@@ -259,11 +271,16 @@ private fun ExternalServiceManagementScreen(
                 onSlackRefresh = { slack?.refresh() },
                 onRefresh = {
                     model.refresh()
+                    gmail?.refresh()
                     workspace?.refresh()
                 },
                 googleWorkspace = workspaceState,
                 onWorkspaceReconnect = { workspaceConnect?.invoke() },
                 onWorkspaceDisconnect = { workspace?.disconnect(it) },
+                gmailState = gmailState,
+                onGmailConnect = { accountId -> gmailConnect?.invoke(accountId) },
+                onGmailRename = { id, label -> gmail?.rename(id, label) },
+                onGmailDisconnect = { id -> gmail?.disconnect(id) },
                 onConnect = {
                     mcp.clearToast()
                     workspace?.clearResult()

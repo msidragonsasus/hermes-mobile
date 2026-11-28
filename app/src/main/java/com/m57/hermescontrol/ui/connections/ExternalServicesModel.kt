@@ -26,8 +26,8 @@ internal val externalServices =
         ExternalService(
             "gmail",
             "Gmail",
-            "メールを探す・内容を確認する",
-            listOf("企業から届いたメールを確認", "必要なメールを探して要約"),
+            "メールの検索・確認・下書き",
+            listOf("大事なメールを探して要約", "受信メールを確認して返信の下書きを作成"),
             setOf("gmail", "google-gmail", "gmail-mcp"),
         ),
         ExternalService(

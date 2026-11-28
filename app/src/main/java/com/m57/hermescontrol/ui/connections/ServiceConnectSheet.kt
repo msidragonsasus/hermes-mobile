@@ -208,7 +208,7 @@ internal fun connectNotes(
             }
 
             ServiceConnectPlan.GoogleAccount -> {
-                "Googleでアカウントを選び、メールの読み取りだけを許可します。接続しただけではメールを取得しません。"
+                "Googleでアカウントを選んで許可します。複数のGmailアカウントを追加して使い分けられます。"
             }
 
             ServiceConnectPlan.GoogleWorkspace -> {
@@ -220,8 +220,11 @@ internal fun connectNotes(
             }
 
             is ServiceConnectPlan.SignIn -> {
-                val provider = if (service.id in GOOGLE_OAUTH_SERVICES) "Google" else service.name
-                "ブラウザで${provider}のログイン画面が開きます。許可した範囲だけをHermesが使います。"
+                if (service.id in GOOGLE_OAUTH_SERVICES) {
+                    "ブラウザでGoogleのログイン画面が開きます。1回の連携でGmail・カレンダー・Drive・ドキュメント・ToDoをまとめて使えます。"
+                } else {
+                    "ブラウザで${service.name}のログイン画面が開きます。許可した範囲だけをHermesが使います。"
+                }
             }
 
             is ServiceConnectPlan.Install -> {

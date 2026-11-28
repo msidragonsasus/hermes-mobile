@@ -195,6 +195,10 @@ internal fun ExternalServiceDetailContent(
     googleWorkspace: GoogleWorkspaceUiState? = null,
     onWorkspaceReconnect: () -> Unit = {},
     onWorkspaceDisconnect: (String) -> Unit = {},
+    gmailState: GoogleConnectionUiState? = null,
+    onGmailConnect: (String?) -> Unit = {},
+    onGmailRename: (String, String) -> Unit = { _, _ -> },
+    onGmailDisconnect: (String) -> Unit = {},
 ) {
     val spacing = LocalSpacing.current
     val servers = state.servers.filter(service::matches)
@@ -253,6 +257,8 @@ internal fun ExternalServiceDetailContent(
                 ConnectionBadge(status)
                 if (status == ServiceConnectionState.NEEDS_ATTENTION) {
                     Footnote("再認証が必要です。下のボタンからログインしてください。")
+                } else if (service.id in GOOGLE_OAUTH_SERVICES) {
+                    Footnote("Googleアカウント連携でGmail・カレンダー・Drive・ドキュメント・ToDoをまとめて使えます。")
                 }
                 PrimaryPillButton(
                     onClick = onConnect ?: onSetup,
@@ -265,17 +271,20 @@ internal fun ExternalServiceDetailContent(
         }
 
         if (service.id == "gmail") {
-            SettingsGroupLabel("就活・Today用のGmail同期（複数アカウント）")
-            SettingsGroup {
-                row {
-                    SettingsRow(
-                        title = "就活・Today用のGmail同期を管理",
-                        chevron = true,
-                        onClick = onGmail,
-                        maxLines = Int.MAX_VALUE,
-                    )
+            val effectiveGmailState =
+                when {
+                    gmailState == null -> GoogleConnectionUiState(status = state.gmail)
+                    gmailState.status == null && state.gmail != null -> gmailState.copy(status = state.gmail)
+                    else -> gmailState
                 }
-            }
+            GoogleAccountsSection(
+                state = effectiveGmailState,
+                onConnect = onGmailConnect,
+                onRename = onGmailRename,
+                onDisconnect = onGmailDisconnect,
+                sectionTitle = "接続済みアカウント",
+                footnote = "複数のGmailアカウントを追加して使い分けられます。",
+            )
         }
 
         if (service.id == "slack") {
