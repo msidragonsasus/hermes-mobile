@@ -283,10 +283,18 @@ existing code. A Material import or a rounded rectangle does not prove complianc
   action inside the reader. Candidate rows keep 追加 / 除外 outside the row's click
   area and show saving, the row's own failure with 再試行, and a confirmation with
   元に戻す. Rejected: opening the browser on a mail tap and silent 除外 failures.
-- 2026-11-28 (manaba): sign-in happens in the app (`ManabaLoginScreen`, https-only
-  WebView under `CareerBrowserLease`); 「ログイン完了して連携」 sends the manaba
-  cookies to the server, which keeps the session; device cookies are cleared on exit.
-  Rejected: a desktop/SSH Playwright command as the main recovery path.
+- 2026-11-28 (manaba): primary sign-in (`ManabaLoginScreen`) saves encrypted university
+  ID/password on the server (`POST /manaba/credentials` via `ManabaCredentialStore`,
+  backed by Fernet `$CREDENTIALS_DIRECTORY/career-key`) and device
+  (`EncryptedSharedPreferences`) with `ContentType.Username`/`Password` autofill
+  support; the server runs headless SSO auto-login and automatically re-logs in when
+  `manaba-session.json` expires during daily reads. Session verification uses `httpx`
+  + stdlib `HTMLParser` without spawning Chromium. Fallback in-app `WebView`
+  auto-fills saved credentials and auto-links once `/ct/` loads without password
+  inputs, suppressing positive helper copy whenever an error notice is visible.
+  Rejected: desktop/SSH Playwright CLI as the primary recovery path, manual-only
+  credential entry without saving, and displaying contradictory "ホームに到達できていません"
+  error text together with "manaba の画面を確認しました".
 - 2026-11-28 (calendar and workplace editors): both are full-screen forms
   (`CalendarFormDialog`) with a fixed top bar holding Close and the one primary
   action, and one scrolling column that owns IME padding. Rejected: editors in a

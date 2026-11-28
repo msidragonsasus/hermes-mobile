@@ -213,6 +213,18 @@ interface HermesApiService {
     @DELETE("api/plugins/today_home/manaba/session")
     suspend fun deleteManabaSession(@Query("profile") profile: String): com.m57.hermescontrol.home.ManabaSessionResponse
 
+    @POST("api/plugins/today_home/manaba/credentials")
+    suspend fun saveManabaCredentials(
+        @Query("profile") profile: String,
+        @Body request: com.m57.hermescontrol.home.ManabaCredentialsRequest,
+    ): com.m57.hermescontrol.home.ManabaSessionResponse
+
+    @POST("api/plugins/today_home/manaba/login")
+    suspend fun loginManaba(@Query("profile") profile: String): com.m57.hermescontrol.home.ManabaSessionResponse
+
+    @DELETE("api/plugins/today_home/manaba/credentials")
+    suspend fun deleteManabaCredentials(@Query("profile") profile: String): com.m57.hermescontrol.home.ManabaSessionResponse
+
     @GET("api/plugins/today_home/settings")
     suspend fun todaySettings(
         @Query("profile") profile: String,

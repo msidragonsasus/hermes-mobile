@@ -46,7 +46,20 @@ data class ManabaCookiePayload(
 data class ManabaSessionRequest(val url: String, val cookies: List<ManabaCookiePayload>)
 
 @Serializable
-data class ManabaSessionResponse(val ok: Boolean, val session_saved: Boolean, val assignment_count: Int = 0)
+data class ManabaCredentialsRequest(
+    val login_id: String,
+    val password: String,
+) {
+    override fun toString() = "ManabaCredentialsRequest(redacted)"
+}
+
+@Serializable
+data class ManabaSessionResponse(
+    val ok: Boolean,
+    val session_saved: Boolean = false,
+    val assignment_count: Int = 0,
+    val credentials_saved: Boolean = false,
+)
 
 @Serializable
 data class ManabaStatusResponse(
@@ -55,6 +68,7 @@ data class ManabaStatusResponse(
     val session_saved: Boolean,
     val coverage_state: String,
     val checked_at: String,
+    val credentials_saved: Boolean = false,
 )
 
 @Serializable

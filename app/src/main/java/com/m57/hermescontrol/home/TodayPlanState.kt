@@ -255,6 +255,15 @@ internal class TodayPlanState(
     suspend fun saveManabaSession(url: String, cookies: List<ManabaCookiePayload>): Result<ManabaSessionResponse> =
         scopedRequest { api.saveManabaSession(profile, ManabaSessionRequest(url, cookies)) }
 
+    suspend fun saveManabaCredentials(loginId: String, password: String): Result<ManabaSessionResponse> =
+        scopedRequest { api.saveManabaCredentials(profile, ManabaCredentialsRequest(loginId, password)) }
+
+    suspend fun autoLoginManaba(): Result<ManabaSessionResponse> =
+        scopedRequest { api.loginManaba(profile) }
+
+    suspend fun deleteManabaCredentials(): Result<ManabaSessionResponse> =
+        scopedRequest { api.deleteManabaCredentials(profile) }
+
     suspend fun deleteManabaSession(): Result<ManabaSessionResponse> = scopedRequest { api.deleteManabaSession(profile) }
 
     /** The change in flight per task. Only that row waits; the rest of the list stays usable. */

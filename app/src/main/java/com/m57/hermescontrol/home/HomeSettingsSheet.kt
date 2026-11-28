@@ -258,19 +258,26 @@ private fun TodayPlanSettings(
         ) { Text("一橋大学のmanabaを使う") }
         if (onManabaLogin != null) {
             val linked = manabaStatus?.session_saved == true
+            val autoLoginEnabled = manabaStatus?.credentials_saved == true
             SettingsRow(
                 "manabaにログイン",
                 subtitle =
                     when {
                         manabaStatus == null -> "連携状態を確認しています"
+                        linked && autoLoginEnabled ->
+                            listOfNotNull(
+                                "自動ログイン有効",
+                                manabaStatus?.checked_at?.takeIf(String::isNotBlank)?.let { "最終確認 " + todayShortTime(it) },
+                            ).joinToString(" · ")
                         linked ->
                             listOfNotNull(
                                 "連携済み",
                                 manabaStatus?.checked_at?.takeIf(String::isNotBlank)?.let { "最終確認 " + todayShortTime(it) },
                             ).joinToString(" · ")
-                        else -> "未連携 · 大学のログイン画面をアプリ内で開きます"
+                        autoLoginEnabled -> "自動ログイン設定済み · タップしてログイン"
+                        else -> "未連携 · ID・パスワードを保存して自動ログインできます"
                     },
-                subtitleColor = if (manabaStatus != null && !linked) LocalHermesStatusColors.current.warning else Color.Unspecified,
+                subtitleColor = if (manabaStatus != null && !linked && !autoLoginEnabled) LocalHermesStatusColors.current.warning else Color.Unspecified,
                 chevron = true,
                 enabled = !busy,
                 modifier = Modifier.testTag("home_manaba_login"),
@@ -294,7 +301,7 @@ private fun TodayPlanSettings(
                 },
             )
         }
-        SettingsFootnote("manabaはアプリ内でログインして連携します。ログイン状態はサーバー内にだけ保存され、未連携の間は未確認と表示します。")
+        SettingsFootnote("manabaはID・パスワードを暗号化して保存し、自動ログイン・再ログインに対応します。ログイン状態はサーバー内にだけ保存されます。")
         SettingsRow(
             "ホームを開いた日に確認する",
             checked = enabled,

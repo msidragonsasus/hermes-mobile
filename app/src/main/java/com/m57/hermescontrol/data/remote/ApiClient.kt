@@ -146,15 +146,23 @@ object ApiClient {
                 .addInterceptor(authInterceptor)
                 .addInterceptor(ProfileScopeInterceptor)
                 .addInterceptor { chain ->
-                    val invocation = chain.request().tag(Invocation::class.java)
+                    val request = chain.request()
+                    val invocation = request.tag(Invocation::class.java)
                     val timedChain =
-                        if (invocation?.arguments()?.any { it is SpecialistSetupTurnRequest } == true) {
-                            // This endpoint waits for a model response before writing HTTP headers.
-                            chain.withReadTimeout(75, TimeUnit.SECONDS)
-                        } else {
-                            chain
+                        when {
+                            invocation?.arguments()?.any { it is SpecialistSetupTurnRequest } == true -> {
+                                // This endpoint waits for a model response before writing HTTP headers.
+                                chain.withReadTimeout(75, TimeUnit.SECONDS)
+                            }
+                            request.url.encodedPath.contains("/api/plugins/today_home/manaba/") -> {
+                                // Headless SSO login and verification can exceed the default 30s read timeout.
+                                chain.withReadTimeout(60, TimeUnit.SECONDS)
+                            }
+                            else -> {
+                                chain
+                            }
                         }
-                    timedChain.proceed(chain.request())
+                    timedChain.proceed(request)
                 }.addInterceptor(logging)
                 .addNetworkInterceptor { chain ->
                     chain.request().requireCurrentSpecialistRequest()
