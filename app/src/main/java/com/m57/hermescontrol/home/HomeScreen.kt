@@ -213,7 +213,6 @@ fun HomeScreen() {
             subagentCount = workState.subagents.size,
             onOpenWork = { NavigationController.navigateTo(WorkScreen) },
             today = { focusOccupied, timeline ->
-                val routineOnly = timeline.filter { it.source == "Hermes の定期作業" }
                 com.m57.hermescontrol.calendar.TodayHubHomeBlock(
                     hubSource = todayHub,
                     todayPlan = today,
@@ -221,7 +220,6 @@ fun HomeScreen() {
                     calendarFailure = calendar.failure,
                     calendarVisible = calendarVisible,
                     now = now,
-                    routineTimeline = routineOnly,
                     onOpenCalendar = openCalendar,
                     onOpenPayroll = openPayroll,
                     todayPlanFallback = {
@@ -373,26 +371,12 @@ internal fun HomeFeedContent(
             .firstOrNull { it.target.kind in setOf("company", "mail") }
             .takeIf { decisionFocus == null && !hasTodayFocus }
     val timelineActions = if (today == null) emptyList() else careerDueToday.filterNot { it == careerFocus }
-    val timelineRoutines =
-        if (today ==
-            null
-        ) {
-            emptyList()
-        } else {
-            upcoming.filter {
-                dueToday(it.nextRunAt) &&
-                    homeDeadlineInstant(it.nextRunAt)?.isAfter(now) == true
-            }
-        }
     val timeline =
         timelineActions.map { item ->
             HomeTimelineItem(item.title, requireNotNull(item.deadline), "就活") { onOpen(item) }
-        } +
-            timelineRoutines.map { job ->
-                HomeTimelineItem(job.name, requireNotNull(job.nextRunAt), "Hermes の定期作業", onOpenWork)
-            }
+        }
     val remainingActions = actions.filterNot { it == careerFocus || it in timelineActions || it in careerReplies }
-    val laterRoutines = upcoming - timelineRoutines.toSet()
+    val laterRoutines = upcoming
     val hasActions = remainingActions.isNotEmpty()
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("home_list"),

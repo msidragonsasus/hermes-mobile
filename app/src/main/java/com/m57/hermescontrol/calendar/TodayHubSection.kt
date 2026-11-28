@@ -58,8 +58,6 @@ import com.m57.hermescontrol.career.CareerScreenKey
 import com.m57.hermescontrol.home.HomeChevron
 import com.m57.hermescontrol.home.HomeFailure
 import com.m57.hermescontrol.home.HomeFoldRow
-import com.m57.hermescontrol.home.HomeTimelineItem
-import com.m57.hermescontrol.home.HomeTimelineRow
 import com.m57.hermescontrol.home.TodayChange
 import com.m57.hermescontrol.home.TodayPlanState
 import com.m57.hermescontrol.theme.LocalHermesStatusColors
@@ -84,7 +82,6 @@ internal fun TodayHubHomeBlock(
     calendarFailure: HomeFailure?,
     calendarVisible: Boolean,
     now: Instant,
-    routineTimeline: List<HomeTimelineItem>,
     onOpenCalendar: () -> Unit,
     onOpenPayroll: () -> Unit,
     todayPlanFallback: @Composable () -> Unit,
@@ -118,7 +115,7 @@ internal fun TodayHubHomeBlock(
     val nextEntry = remember(calendarMonth, today) { nextUpcomingEntry(calendarMonth?.entries.orEmpty(), today) }
 
     Column(modifier = Modifier.fillMaxWidth().testTag("today_hub_root")) {
-        // 1. Unified "今日の予定" (Hermes shifts/events/deadlines + Google + device + Career interviews + Hermes routines)
+        // 1. Unified "今日の予定" (Human schedule only: shifts, events, deadlines, Google & device calendars, Career interviews)
         if (calendarVisible) {
             SectionHeader(
                 title = "今日の予定",
@@ -142,16 +139,13 @@ internal fun TodayHubHomeBlock(
                     }
                 },
             )
-            if (schedule.isNotEmpty() || routineTimeline.isNotEmpty()) {
+            if (schedule.isNotEmpty()) {
                 schedule.forEach { entry ->
                     CalendarEntryRow(
                         entry = entry,
                         date = today,
                         onClick = onOpenCalendar,
                     )
-                }
-                routineTimeline.forEach { routine ->
-                    HomeTimelineRow(routine, now)
                 }
                 if (monthSummary != null && monthSummary.shiftCount > 0) {
                     val summaryLine =
