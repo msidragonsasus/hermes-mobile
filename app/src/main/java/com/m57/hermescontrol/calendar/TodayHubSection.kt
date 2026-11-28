@@ -1,14 +1,19 @@
 package com.m57.hermescontrol.calendar
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -17,10 +22,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Flag
-import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material3.Button
@@ -49,25 +54,29 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.m57.hermescontrol.NavigationController
 import com.m57.hermescontrol.career.CareerScreenKey
-import com.m57.hermescontrol.home.HomeChevron
-import com.m57.hermescontrol.home.HomeFailure
 import com.m57.hermescontrol.home.HomeFoldRow
+import com.m57.hermescontrol.home.ManabaLoginKey
 import com.m57.hermescontrol.home.TodayChange
 import com.m57.hermescontrol.home.TodayDeadline
 import com.m57.hermescontrol.home.TodayPlan
 import com.m57.hermescontrol.home.TodayPlanState
+import com.m57.hermescontrol.home.TodayRowFailure
+import com.m57.hermescontrol.home.TodaySourceDetailSheet
+import com.m57.hermescontrol.home.TodaySourceTarget
 import com.m57.hermescontrol.home.TodayTask
 import com.m57.hermescontrol.home.canAdd
 import com.m57.hermescontrol.home.groups
 import com.m57.hermescontrol.home.mailCopy
 import com.m57.hermescontrol.home.reviewReason
+import com.m57.hermescontrol.home.sourceTarget
 import com.m57.hermescontrol.home.todayCoverageLabel
 import com.m57.hermescontrol.home.todayDeadline
 import com.m57.hermescontrol.home.todayReviewLabel
@@ -78,8 +87,6 @@ import com.m57.hermescontrol.ui.common.HermesTextField
 import com.m57.hermescontrol.ui.common.InlineNotice
 import com.m57.hermescontrol.ui.common.NoticeTone
 import com.m57.hermescontrol.ui.common.SectionHeader
-import com.m57.hermescontrol.ui.common.StatusBadge
-import com.m57.hermescontrol.ui.common.StatusBadgeType
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -278,44 +285,47 @@ internal fun mergeTodayHubWithPlan(
     )
 }
 
+/** A confirmed Today change, shown inline under the list with an exact undo where one exists. */
+private data class HubConfirmation(
+    val taskId: String,
+    val message: String,
+    val undo: TodayChange?,
+)
+
+private fun TodayPlan.taskById(id: String): TodayTask? = (tasks + review_tasks + dismissed_tasks).firstOrNull { it.id == id }
+
+/**
+ * Home's 「今日やること」 (user decision 2026-11-28, "ゴチャゴチャしてて訳分からん"): the month
+ * calendar above it is the schedule, so this block lists work only. Mail and manaba rows open
+ * the in-app reader; 追加 / 除外 report saving, failure and undo on the affected row.
+ */
 @Composable
 internal fun TodayHubHomeBlock(
     hubSource: TodayHubSource,
     todayPlan: TodayPlanState,
-    calendarMonth: CalendarMonthResponse?,
-    calendarFailure: HomeFailure?,
-    calendarVisible: Boolean,
     now: Instant,
     blockedByAuth: Boolean = false,
     offline: Boolean = false,
-    onOpenCalendar: () -> Unit,
-    onOpenPayroll: () -> Unit,
     onConfigureToday: () -> Unit = {},
     onTodayPlanMutated: () -> Unit = {},
     todayPlanFallback: @Composable () -> Unit,
 ) {
     val hub = hubSource.hub
     val spacing = LocalSpacing.current
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val coroutine = rememberCoroutineScope()
     val today = remember(now) { now.atZone(CALENDAR_ZONE).toLocalDate() }
     var showQuickAdd by remember { mutableStateOf(false) }
     var showDone by rememberSaveable { mutableStateOf(false) }
     var showAllReview by rememberSaveable { mutableStateOf(false) }
-    var showAiPanel by rememberSaveable { mutableStateOf(false) }
+    var showDetails by rememberSaveable { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
+    var confirmation by remember { mutableStateOf<HubConfirmation?>(null) }
+    var sourceTarget by remember { mutableStateOf<TodaySourceTarget?>(null) }
 
     // Graceful fallback when connecting to an older server without /today-hub
     if (hub == null) {
         todayPlanFallback()
-        if (calendarVisible) {
-            HomeCalendarSection(
-                month = calendarMonth,
-                failure = calendarFailure,
-                today = today,
-                first = false,
-                onOpenCalendar = onOpenCalendar,
-            )
-        }
         return
     }
 
@@ -330,316 +340,224 @@ internal fun TodayHubHomeBlock(
                 today = today,
             )
         }
-    val schedule = merged.schedule
-    val monthSummary = calendarMonth?.summary
-    val nextEntry = remember(calendarMonth, today) { nextUpcomingEntry(calendarMonth?.entries.orEmpty(), today) }
+    val groups = remember(livePlan, now) { livePlan?.groups(now) }
+    val excluded = groups?.excluded.orEmpty()
+    val closedReview = groups?.review.orEmpty().filterNot { it.canAdd(now) }
 
-    Column(modifier = Modifier.fillMaxWidth().testTag("today_hub_root")) {
-        // 1. Unified "今日の予定" (Human schedule only: shifts, events, deadlines, Google & device calendars, Career interviews)
-        if (calendarVisible) {
-            SectionHeader(
-                title = "今日の予定",
-                contentPadding = PaddingValues(top = spacing.sm, bottom = spacing.xs),
-                trailing = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (monthSummary != null && monthSummary.shiftCount > 0) {
-                            TextButton(
-                                onClick = onOpenPayroll,
-                                modifier = Modifier.testTag("home_open_payroll_button"),
-                            ) {
-                                Text("給与")
-                            }
-                        }
-                        TextButton(
-                            onClick = onOpenCalendar,
-                            modifier = Modifier.testTag("home_calendar_open_button"),
-                        ) {
-                            Text("カレンダー")
-                        }
+    /** The one write path for mail/manaba rows: saving state, row error, then inline undo. */
+    fun write(
+        task: TodayTask,
+        change: TodayChange,
+    ) {
+        coroutine.launch {
+            confirmation = null
+            if (todayPlan.writeWithResult(task, change)) {
+                onTodayPlanMutated()
+                confirmation =
+                    when (change) {
+                        TodayChange.Interest(false) -> HubConfirmation(task.id, "対象外にしました", TodayChange.Interest(true))
+                        TodayChange.Interest(true) -> HubConfirmation(task.id, "やることに追加しました", TodayChange.Interest(false))
+                        TodayChange.Done(true) -> HubConfirmation(task.id, "完了にしました", TodayChange.Done(false))
+                        else -> null
                     }
-                },
-            )
-            if (schedule.isNotEmpty()) {
-                schedule.forEach { entry ->
-                    CalendarEntryRow(
-                        entry = entry,
-                        date = today,
-                        onClick = onOpenCalendar,
-                    )
-                }
-                if (monthSummary != null && monthSummary.shiftCount > 0) {
-                    val summaryLine =
-                        buildList {
-                            add("今月の勤務 ${monthSummary.shiftCount}件")
-                            add(formatDurationJa(monthSummary.paidMinutes))
-                            if (monthSummary.estimatedYen > 0) add("概算 ${formatYenJa(monthSummary.estimatedYen)}")
-                        }.joinToString(" · ")
-                    Text(
-                        text = summaryLine,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-            } else {
-                val primaryText =
-                    if (nextEntry != null) {
-                        val nextDate = runCatching { LocalDate.parse(nextEntry.start.take(10)) }.getOrNull()
-                        val datePart = nextDate?.let { "${it.monthValue}月${it.dayOfMonth}日" }.orEmpty()
-                        val timePart = if (nextEntry.allDay) "終日" else nextEntry.start.substring(11, 16)
-                        "次：${nextEntry.title}（$datePart $timePart）"
-                    } else {
-                        "今日の予定・シフトはありません"
-                    }
-                val secondaryText =
-                    if (monthSummary != null && monthSummary.shiftCount > 0) {
-                        buildList {
-                            add("今月の勤務 ${monthSummary.shiftCount}件")
-                            add(formatDurationJa(monthSummary.paidMinutes))
-                            if (monthSummary.estimatedYen > 0) add("概算 ${formatYenJa(monthSummary.estimatedYen)}")
-                        }.joinToString(" · ")
-                    } else if (hub.googleStatus.connected) {
-                        "Googleカレンダー連携中 · タップで月間表示"
-                    } else {
-                        "カレンダー・シフト・同期設定を開く"
-                    }
-                CompactListRow(
-                    onClick = onOpenCalendar,
-                    leading = {
-                        Icon(
-                            imageVector = Icons.Outlined.CalendarMonth,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    },
-                    trailing = { HomeChevron() },
-                ) {
-                    Text(
-                        text = primaryText,
-                        style = MaterialTheme.typography.bodyLarge,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = secondaryText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             }
         }
+    }
 
-        // 2. Refreshed "今日やること"
+    fun openSource(task: TodayHubTask) {
+        sourceTarget =
+            livePlan?.taskById(task.rawId)?.sourceTarget()
+                ?: TodaySourceTarget(task.rawId, task.title, task.source, task.deadline, task.note, task.url)
+    }
+
+    val running = todayPlan.plan?.state == "running"
+    val autoCheckEnabled = todayPlan.settings?.enabled != false
+    val canRefresh = todayPlan.settings?.enabled == true && !todayPlan.busy && !blockedByAuth && !offline && !running
+
+    Column(modifier = Modifier.fillMaxWidth().testTag("today_hub_root")) {
         SectionHeader(
             title = "今日やること",
             contentPadding = PaddingValues(top = spacing.lg, bottom = spacing.xs),
             trailing = {
-                TextButton(
-                    onClick = { showQuickAdd = true },
-                    modifier = Modifier.testTag("today_hub_add_todo"),
-                ) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text("追加")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (autoCheckEnabled) {
+                        IconButton(
+                            onClick = {
+                                coroutine.launch {
+                                    todayPlan.refresh()
+                                    onTodayPlanMutated()
+                                }
+                            },
+                            enabled = canRefresh,
+                            modifier = Modifier.testTag("today_hub_refresh_mail"),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Refresh,
+                                contentDescription = "メール・課題を今すぐ確認",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = { showQuickAdd = true },
+                        modifier = Modifier.testTag("today_hub_add_todo"),
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("追加")
+                    }
                 }
             },
         )
 
-        val running = todayPlan.plan?.state == "running"
-        val autoCheckEnabled = todayPlan.settings?.enabled != false
-        val checkedAtRaw = todayPlan.plan?.checked_at?.takeIf { it.isNotBlank() } ?: hub.todayPlanMeta.checkedAt
-        val coverageProblems =
-            todayPlan.plan?.coverage.orEmpty().filter { it.state !in setOf("updated", "checked", "not_configured") }
+        // One quiet status line: progress while checking, otherwise the last check time.
         if (running) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(bottom = spacing.xs))
-            Text(
-                text = "メール・課題を確認しています…",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = spacing.xs),
-            )
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = spacing.xs))
+            Text("メール・課題を確認しています…", style = MaterialTheme.typography.bodySmall, color = muted)
         } else if (autoCheckEnabled) {
-            val statusText =
-                formatCheckedAtJa(checkedAtRaw, today)?.let { "メール・課題 最終確認 $it" }
-                    ?: "メール・課題 まだ確認していません"
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = {
-                        coroutine.launch {
-                            todayPlan.refresh()
-                            onTodayPlanMutated()
-                        }
-                    },
-                    enabled = todayPlan.settings?.enabled == true && !todayPlan.busy && !blockedByAuth && !offline,
-                    modifier = Modifier.testTag("today_hub_refresh_mail"),
-                ) {
-                    Text("今すぐ確認")
-                }
-            }
-            if (coverageProblems.isNotEmpty()) {
-                val summary =
-                    coverageProblems.joinToString(" · ") { item ->
-                        val label = if (item.state == "partial") "一部未確認" else todayCoverageLabel(item.state)
-                        "${item.label}：$label"
-                    }
-                val hasAuthIssue = coverageProblems.any { it.state in setOf("auth_required", "setup_required", "failed") }
-                InlineNotice(
-                    text = summary,
-                    tone = if (hasAuthIssue) NoticeTone.Warning else NoticeTone.Info,
-                    actionLabel = "詳細",
-                    onAction = { showAiPanel = true },
-                )
-                Spacer(Modifier.height(spacing.xs))
-            }
+            val checkedAtRaw = todayPlan.plan?.checked_at?.takeIf { it.isNotBlank() } ?: hub.todayPlanMeta.checkedAt
+            Text(
+                text =
+                    formatCheckedAtJa(checkedAtRaw, today)?.let { "メール・課題 最終確認 $it" }
+                        ?: "メール・課題 まだ確認していません",
+                style = MaterialTheme.typography.bodySmall,
+                color = muted,
+            )
         } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "メール・manaba の自動確認は未設定です",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = muted,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onConfigureToday) {
-                    Text("設定")
-                }
+                TextButton(onClick = onConfigureToday) { Text("設定") }
+            }
+        }
+
+        // At most one notice: a source that needs the user, with the action that fixes it.
+        val attention =
+            todayPlan.plan?.coverage.orEmpty().filter {
+                it.state in setOf("auth_required", "setup_required", "failed")
+            }
+        val manabaLogin = attention.firstOrNull { it.id == "manaba" && it.state in setOf("auth_required", "setup_required") }
+        if (autoCheckEnabled && attention.isNotEmpty()) {
+            Spacer(Modifier.height(spacing.xs))
+            if (manabaLogin != null) {
+                InlineNotice(
+                    text = "manaba：${todayCoverageLabel(manabaLogin.state)}",
+                    tone = NoticeTone.Warning,
+                    actionLabel = "ログイン",
+                    onAction = { NavigationController.navigateTo(ManabaLoginKey(todayPlan.settings?.manaba_url)) },
+                    modifier = Modifier.testTag("today_hub_manaba_login"),
+                )
+            } else {
+                InlineNotice(
+                    text = attention.joinToString(" · ") { "${it.label}：${todayCoverageLabel(it.state)}" },
+                    tone = NoticeTone.Warning,
+                    actionLabel = "詳細",
+                    onAction = { showDetails = true },
+                )
             }
         }
 
         actionError?.let { msg ->
-            InlineNotice(
-                text = msg,
-                tone = NoticeTone.Warning,
-                actionLabel = "閉じる",
-                onAction = { actionError = null },
-            )
             Spacer(Modifier.height(spacing.xs))
+            InlineNotice(text = msg, tone = NoticeTone.Error, actionLabel = "閉じる", onAction = { actionError = null })
         }
 
         val toggleTask: (TodayHubTask, Boolean) -> Unit = { task, done ->
-            coroutine.launch {
-                actionError = null
-                when (task.source) {
-                    "manual" -> {
-                        hubSource.toggleTodoDone(task.rawId, done).onFailure {
-                            actionError = calendarErrorMessage(it)
-                        }
-                    }
-
-                    in TODAY_HOME_SOURCES -> {
-                        val allPlanTasks =
-                            todayPlan.plan?.let { it.tasks + it.review_tasks + it.dismissed_tasks }.orEmpty()
-                        val target = allPlanTasks.firstOrNull { it.id == task.rawId }
-                        if (target != null) {
-                            todayPlan.write(target, TodayChange.Done(done))
-                            onTodayPlanMutated()
-                        }
-                    }
+            if (task.source == "manual") {
+                coroutine.launch {
+                    actionError = null
+                    hubSource.toggleTodoDone(task.rawId, done).onFailure { actionError = calendarErrorMessage(it) }
+                }
+            } else if (task.source in TODAY_HOME_SOURCES) {
+                val target = livePlan?.taskById(task.rawId)
+                if (target == null) {
+                    actionError = "最新の一覧を読み込んでから、もう一度お試しください。"
+                } else {
+                    write(target, TodayChange.Done(done))
                 }
             }
         }
 
-        val deleteTask: (TodayHubTask) -> Unit = { task ->
-            coroutine.launch {
-                actionError = null
-                if (task.source == "manual") {
-                    hubSource.deleteTodo(task.rawId).onFailure {
-                        actionError = calendarErrorMessage(it)
-                    }
-                }
-            }
+        @Composable
+        fun taskRow(task: TodayHubTask) {
+            val planTask = if (task.source in TODAY_HOME_SOURCES) livePlan?.taskById(task.rawId) else null
+            TodayHubTaskRow(
+                task = task,
+                busy = hubSource.saving || task.rawId in todayPlan.pending,
+                pendingText = todayPlan.pending[task.rawId]?.let(::hubPendingText),
+                failure = planTask?.let { todayPlan.failures[it.id] },
+                onToggleDone = { toggleTask(task, !task.done) },
+                onDelete =
+                    if (task.canDelete) {
+                        {
+                            coroutine.launch {
+                                actionError = null
+                                hubSource.deleteTodo(task.rawId).onFailure { actionError = calendarErrorMessage(it) }
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                onDismiss = planTask?.takeIf { !task.done }?.let { { write(it, TodayChange.Interest(false)) } },
+                onRetry = planTask?.let { t -> { todayPlan.failures[t.id]?.let { write(t, it.change) } } },
+                onOpen =
+                    when {
+                        task.source in TODAY_HOME_SOURCES -> ({ openSource(task) })
+                        task.source == "career" -> ({ NavigationController.navigateTo(CareerScreenKey) })
+                        task.source == "manual" && task.canToggleDone -> ({ toggleTask(task, !task.done) })
+                        else -> null
+                    },
+            )
         }
 
         if (merged.overdue.isNotEmpty()) {
-            val statusColors = LocalHermesStatusColors.current
             Text(
                 text = "期限超過（${merged.overdue.size}件）",
-                style = MaterialTheme.typography.labelLarge,
-                color = statusColors.error,
-                modifier = Modifier.padding(top = spacing.xs, bottom = 2.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = LocalHermesStatusColors.current.error,
+                modifier = Modifier.padding(top = spacing.sm, bottom = 2.dp),
             )
-            merged.overdue.forEach { task ->
-                TodayHubTaskRow(
-                    task = task,
-                    busy = hubSource.saving || task.rawId in todayPlan.pending,
-                    onToggleDone = { toggleTask(task, !task.done) },
-                    onDelete = if (task.canDelete) ({ deleteTask(task) }) else null,
-                    onOpenCalendar = onOpenCalendar,
-                )
-            }
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = spacing.xs),
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
+            merged.overdue.forEach { taskRow(it) }
         }
 
         if (merged.tasks.isEmpty() && merged.overdue.isEmpty()) {
-            val emptyCopy =
-                when {
-                    merged.openReview.isNotEmpty() ->
-                        "確定したタスクはありません。下のメール・課題候補から必要なものを追加できます。"
-                    merged.done.isNotEmpty() ->
-                        "今日のタスクはすべて完了しています"
-                    else ->
-                        "今日やることはまだありません。「追加」からすぐ登録できます。"
-                }
             Text(
-                text = emptyCopy,
+                text =
+                    when {
+                        merged.openReview.isNotEmpty() -> "確定したやることはありません。下の候補から必要なものを追加できます。"
+                        merged.done.isNotEmpty() -> "今日のやることはすべて完了しました"
+                        else -> "今日やることはまだありません"
+                    },
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = muted,
                 modifier = Modifier.padding(vertical = spacing.sm),
             )
         } else {
-            merged.tasks.forEach { task ->
-                TodayHubTaskRow(
-                    task = task,
-                    busy = hubSource.saving || task.rawId in todayPlan.pending,
-                    onToggleDone = { toggleTask(task, !task.done) },
-                    onDelete = if (task.canDelete) ({ deleteTask(task) }) else null,
-                    onOpenCalendar = onOpenCalendar,
-                )
-            }
+            merged.tasks.forEach { taskRow(it) }
         }
 
-        // 2b. Directly surface open mail & manaba review candidates so auto-check results are immediately visible
+        // Mail and manaba candidates: never counted as today's work until the user adds them.
         if (merged.openReview.isNotEmpty()) {
-            Spacer(Modifier.height(spacing.sm))
             Text(
                 text = "メール・課題から検出（要確認 ${merged.openReview.size}件）",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = spacing.xs, bottom = 2.dp).testTag("today_hub_review_heading"),
+                style = MaterialTheme.typography.labelMedium,
+                color = muted,
+                modifier = Modifier.padding(top = spacing.lg, bottom = 2.dp).testTag("today_hub_review_heading"),
             )
             val visibleReview = if (showAllReview) merged.openReview else merged.openReview.take(5)
             visibleReview.forEach { candidate ->
                 TodayHubReviewRow(
                     task = candidate,
-                    busy = candidate.id in todayPlan.pending,
-                    onAdd = {
-                        coroutine.launch {
-                            todayPlan.write(candidate, TodayChange.Interest(true))
-                            onTodayPlanMutated()
-                        }
-                    },
-                    onDismiss = {
-                        coroutine.launch {
-                            todayPlan.write(candidate, TodayChange.Interest(false))
-                            onTodayPlanMutated()
-                        }
-                    },
+                    pending = todayPlan.pending[candidate.id],
+                    failure = todayPlan.failures[candidate.id],
+                    canAdd = candidate.canAdd(now),
+                    onOpen = { sourceTarget = candidate.sourceTarget() },
+                    onAdd = { write(candidate, TodayChange.Interest(true)) },
+                    onDismiss = { write(candidate, TodayChange.Interest(false)) },
+                    onRetry = { todayPlan.failures[candidate.id]?.let { write(candidate, it.change) } },
                 )
             }
             val restReview = merged.openReview.size - 5
@@ -652,47 +570,80 @@ internal fun TodayHubHomeBlock(
             }
         }
 
-        if (merged.done.isNotEmpty()) {
+        confirmation?.let { done ->
             Spacer(Modifier.height(spacing.xs))
+            val undoTarget = done.undo?.let { livePlan?.taskById(done.taskId) }
+            InlineNotice(
+                text = done.message,
+                actionLabel = if (undoTarget != null) "元に戻す" else "閉じる",
+                onAction = {
+                    val change = done.undo
+                    if (undoTarget != null && change != null) {
+                        write(undoTarget, change)
+                    } else {
+                        confirmation = null
+                    }
+                },
+                modifier = Modifier.testTag("today_hub_confirmation"),
+            )
+        }
+
+        if (merged.done.isNotEmpty()) {
             HomeFoldRow(
                 label = "完了済み（${merged.done.size}件）",
                 expanded = showDone,
                 onToggle = { showDone = !showDone },
-                modifier = Modifier.testTag("today_hub_done_toggle"),
+                modifier = Modifier.padding(top = spacing.xs).testTag("today_hub_done_toggle"),
             )
-            if (showDone) {
-                merged.done.forEach { task ->
-                    TodayHubTaskRow(
+            if (showDone) merged.done.forEach { taskRow(it) }
+        }
+
+        // Only what is not shown above: excluded and closed items, plus sources that need attention.
+        val coverage = todayPlan.plan?.coverage.orEmpty().filter { it.state !in setOf("updated", "checked") }
+        val detailsCount = excluded.size + closedReview.size
+        if (detailsCount > 0 || coverage.isNotEmpty()) {
+            HomeFoldRow(
+                label = if (detailsCount > 0) "詳細・対象外（${detailsCount}件）" else "詳細・確認状況",
+                expanded = showDetails,
+                onToggle = { showDetails = !showDetails },
+                modifier = Modifier.testTag("today_hub_ai_toggle"),
+            )
+            if (showDetails) {
+                coverage.forEach { item ->
+                    CompactListRow(
+                        trailing =
+                            if (item.id == "manaba" && item.state in setOf("auth_required", "setup_required")) {
+                                {
+                                    TextButton(
+                                        onClick = {
+                                            NavigationController.navigateTo(ManabaLoginKey(todayPlan.settings?.manaba_url))
+                                        },
+                                    ) { Text("ログイン") }
+                                }
+                            } else {
+                                null
+                            },
+                    ) {
+                        Text(item.label, style = MaterialTheme.typography.bodyMedium)
+                        Text(todayCoverageLabel(item.state), style = MaterialTheme.typography.bodySmall, color = muted)
+                    }
+                }
+                (closedReview + excluded).forEach { task ->
+                    val isExcluded = task in excluded
+                    TodayHubReviewRow(
                         task = task,
-                        busy = hubSource.saving || task.rawId in todayPlan.pending,
-                        onToggleDone = { toggleTask(task, false) },
-                        onDelete = if (task.canDelete) ({ deleteTask(task) }) else null,
-                        onOpenCalendar = onOpenCalendar,
+                        pending = todayPlan.pending[task.id],
+                        failure = todayPlan.failures[task.id],
+                        canAdd = isExcluded && task.canAdd(now),
+                        addLabel = "戻す",
+                        showDismiss = !isExcluded,
+                        onOpen = { sourceTarget = task.sourceTarget() },
+                        onAdd = { write(task, TodayChange.Interest(true)) },
+                        onDismiss = { write(task, TodayChange.Interest(false)) },
+                        onRetry = { todayPlan.failures[task.id]?.let { write(task, it.change) } },
                     )
                 }
             }
-        }
-
-        // 3. Detailed mail/manaba crawl diagnostics, expired candidates & dismissed list
-        val aiLabel =
-            buildString {
-                append("メール・課題の詳細・対象外")
-                val hiddenCount = (merged.totalReviewCount - merged.openReview.size).coerceAtLeast(0)
-                if (running) {
-                    append("（確認中…）")
-                } else if (hiddenCount > 0) {
-                    append("（期限切れ等 ${hiddenCount}件）")
-                }
-            }
-        Spacer(Modifier.height(spacing.xs))
-        HomeFoldRow(
-            label = aiLabel,
-            expanded = showAiPanel || running,
-            onToggle = { showAiPanel = !showAiPanel },
-            modifier = Modifier.testTag("today_hub_ai_toggle"),
-        )
-        if (showAiPanel || running) {
-            todayPlanFallback()
         }
     }
 
@@ -704,65 +655,142 @@ internal fun TodayHubHomeBlock(
             onDismiss = { showQuickAdd = false },
         )
     }
+    sourceTarget?.let { target ->
+        TodaySourceDetailSheet(
+            target = target,
+            todayPlan = todayPlan,
+            now = now,
+            onAfterMutation = onTodayPlanMutated,
+            onDismiss = { sourceTarget = null },
+        )
+    }
 }
 
+private fun hubPendingText(change: TodayChange): String =
+    when (change) {
+        is TodayChange.Done -> "保存中…"
+        TodayChange.Interest(true) -> "追加しています…"
+        else -> "対象外にしています…"
+    }
+
+/**
+ * Text opens the reader; 追加 and 除外 are separate 48dp targets outside that click area, so a
+ * tap on a button is never taken by the row (the 2026-11-28 「除外ボタンは死んでいる」 report).
+ */
 @Composable
 private fun TodayHubReviewRow(
     task: TodayTask,
-    busy: Boolean,
+    pending: TodayChange?,
+    failure: TodayRowFailure?,
+    canAdd: Boolean,
+    onOpen: () -> Unit,
     onAdd: () -> Unit,
     onDismiss: () -> Unit,
+    onRetry: () -> Unit,
+    addLabel: String = "追加",
+    showDismiss: Boolean = true,
 ) {
-    val uriHandler = LocalUriHandler.current
     val title = remember(task) { todayTaskDisplayTitle(task) }
-    val sourceLabel = if (task.source == "manaba") "manaba" else "メール"
-    val deadlineLabel = formatHubDeadlineJa(task.deadline)
-    val reasonLabel = todayReviewLabel(task.reviewReason()).takeIf { it.isNotBlank() && it != "要確認" }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val idle = pending == null
     val metaParts =
         buildList {
-            add(sourceLabel)
-            if (deadlineLabel != null) add(deadlineLabel)
-            if (reasonLabel != null) add(reasonLabel)
+            add(if (task.source == "manaba") "manaba" else "メール")
+            formatHubDeadlineJa(task.deadline)?.let(::add)
+            todayReviewLabel(task.reviewReason()).takeIf { it.isNotBlank() && it != "要確認" }?.let(::add)
+            pending?.let { add(hubPendingText(it)) }
         }.joinToString(" · ")
-    val openUrl: (() -> Unit)? =
-        task.url.trim().takeIf { it.startsWith("https://") || it.startsWith("http://") }?.let { safe ->
-            { runCatching { uriHandler.openUri(safe) } }
-        }
-
-    CompactListRow(
-        onClick = openUrl,
+    HubActionRow(
+        onOpen = onOpen,
+        openLabel = "内容を見る",
+        failure = failure,
+        onRetry = onRetry,
+        retryEnabled = idle,
         trailing = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (canAdd) {
                 TextButton(
                     onClick = onAdd,
-                    enabled = !busy,
+                    enabled = idle,
                     modifier = Modifier.testTag("today_hub_review_add_${task.id}"),
-                ) {
-                    Text("追加")
-                }
+                ) { Text(addLabel) }
+            }
+            if (showDismiss) {
                 TextButton(
                     onClick = onDismiss,
-                    enabled = !busy,
+                    enabled = idle,
                     modifier = Modifier.testTag("today_hub_review_dismiss_${task.id}"),
-                ) {
-                    Text("除外")
-                }
+                ) { Text("除外") }
             }
         },
     ) {
         Text(
             text = title,
             style = MaterialTheme.typography.bodyLarge,
+            color = if (idle) MaterialTheme.colorScheme.onSurface else muted,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        if (metaParts.isNotEmpty()) {
-            Text(
-                text = metaParts,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Text(text = metaParts, style = MaterialTheme.typography.bodySmall, color = muted)
+    }
+}
+
+/**
+ * A flat row whose click area is only the text column, with trailing actions and the row's own
+ * failure line. Shared by Today candidates and tasks so both report writes the same way.
+ */
+@Composable
+private fun HubActionRow(
+    onOpen: (() -> Unit)?,
+    openLabel: String,
+    failure: TodayRowFailure?,
+    onRetry: (() -> Unit)?,
+    retryEnabled: Boolean,
+    leading: (@Composable RowScope.() -> Unit)? = null,
+    trailing: @Composable RowScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            leading?.invoke(this)
+            Column(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .then(if (onOpen != null) Modifier.clickable(onClickLabel = openLabel, onClick = onOpen) else Modifier)
+                        .padding(vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                content = content,
             )
+            trailing()
         }
+        failure?.let {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = LocalHermesStatusColors.current.error,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    it.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalHermesStatusColors.current.error,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!it.unavailable && onRetry != null) {
+                    TextButton(onClick = onRetry, enabled = retryEnabled) { Text("再試行") }
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
@@ -786,43 +814,41 @@ private fun formatCheckedAtJa(
 private fun TodayHubTaskRow(
     task: TodayHubTask,
     busy: Boolean,
+    pendingText: String?,
+    failure: TodayRowFailure?,
     onToggleDone: () -> Unit,
     onDelete: (() -> Unit)?,
-    onOpenCalendar: () -> Unit,
+    onDismiss: (() -> Unit)?,
+    onRetry: (() -> Unit)?,
+    onOpen: (() -> Unit)?,
 ) {
-    val uriHandler = LocalUriHandler.current
     val statusColors = LocalHermesStatusColors.current
-
-    val onClick: (() -> Unit)? =
-        when {
-            !task.url.isNullOrBlank() && (task.url.startsWith("http://") || task.url.startsWith("https://")) -> {
-                { runCatching { uriHandler.openUri(task.url) } }
-            }
-            task.source == "career" -> {
-                { NavigationController.navigateTo(CareerScreenKey) }
-            }
-            task.inCalendar -> onOpenCalendar
-            else -> null
-        }
-
-    val deadlineLabel = formatHubDeadlineJa(task.deadline)
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val metaParts =
         buildList {
             if (task.sourceLabel.isNotBlank()) add(task.sourceLabel)
             if (!task.companyName.isNullOrBlank()) add(task.companyName)
-            if (deadlineLabel != null) add(deadlineLabel)
-            if (task.inCalendar) add("カレンダー済")
+            formatHubDeadlineJa(task.deadline)?.let(::add)
+            if (task.priority == 1 && !task.done && !task.overdue) add("重要")
+            pendingText?.let(::add)
         }.joinToString(" · ")
 
-    CompactListRow(
-        onClick = onClick,
+    HubActionRow(
+        onOpen = onOpen,
+        openLabel = if (task.source in TODAY_HOME_SOURCES) "内容を見る" else "開く",
+        failure = failure,
+        onRetry = onRetry,
+        retryEnabled = !busy,
         leading = {
             if (task.canToggleDone) {
                 Checkbox(
                     checked = task.done,
                     onCheckedChange = { onToggleDone() },
                     enabled = !busy,
-                    modifier = Modifier.size(24.dp),
+                    modifier =
+                        Modifier.semantics {
+                            contentDescription = (if (task.done) "未完了に戻す：" else "完了にする：") + task.title
+                        },
                 )
             } else {
                 Icon(
@@ -833,38 +859,32 @@ private fun TodayHubTaskRow(
                             else -> Icons.Outlined.Schedule
                         },
                     contentDescription = null,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp).size(20.dp),
                     tint =
                         when {
                             task.overdue -> statusColors.error
                             task.priority == 1 -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> muted
                         },
                 )
             }
         },
         trailing = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (task.priority == 1 && !task.done && !task.overdue) {
-                    StatusBadge(text = "重要", status = StatusBadgeType.WARNING)
-                }
-                if (onDelete != null) {
-                    IconButton(onClick = onDelete, enabled = !busy, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            Icons.Outlined.DeleteOutline,
-                            contentDescription = "削除",
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                } else if (!task.url.isNullOrBlank()) {
+            if (onDelete != null) {
+                IconButton(onClick = onDelete, enabled = !busy) {
                     Icon(
-                        Icons.Outlined.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Icons.Outlined.DeleteOutline,
+                        contentDescription = "削除：${task.title}",
+                        modifier = Modifier.size(20.dp),
+                        tint = muted,
                     )
                 }
+            } else if (onDismiss != null) {
+                TextButton(
+                    onClick = onDismiss,
+                    enabled = !busy,
+                    modifier = Modifier.testTag("today_hub_task_dismiss_${task.rawId}"),
+                ) { Text("対象外") }
             }
         },
     ) {
@@ -872,12 +892,7 @@ private fun TodayHubTaskRow(
             text = task.title,
             style = MaterialTheme.typography.bodyLarge,
             textDecoration = if (task.done) TextDecoration.LineThrough else TextDecoration.None,
-            color =
-                if (task.done) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
+            color = if (task.done) muted else MaterialTheme.colorScheme.onSurface,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -885,14 +900,14 @@ private fun TodayHubTaskRow(
             Text(
                 text = metaParts,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (task.overdue && !task.done) statusColors.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (task.overdue && !task.done) statusColors.error else muted,
             )
         }
         task.note?.takeIf { it.isNotBlank() }?.let { note ->
             Text(
                 text = note,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -944,14 +959,16 @@ private fun QuickTodoSheet(
     ModalBottomSheet(
         onDismissRequest = { if (!saving) onDismiss() },
         sheetState = sheetState,
+        // One inset owner: the column below pads for the navigation bar and IME exactly once.
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         modifier = Modifier.testTag("quick_todo_sheet"),
     ) {
         Column(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .imePadding()
                     .navigationBarsPadding()
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = spacing.lg)
                     .padding(bottom = spacing.xl),

@@ -267,6 +267,36 @@ existing code. A Material import or a rounded rectangle does not prove complianc
   shows a persistent, rounded trailing thumb whenever its measured viewport
   overflows. The thumb draws over the list and has no touch target.
 
+- 2026-11-28 (Home, calendar and payroll; "ゴチャゴチャしてて訳分からん"): Home shows
+  only the calendar body near the top, below the status pill and any urgent notice
+  or focus: a compact month header (前/次, 今日 when off-month, 給与, 開く) and the
+  shared `MonthlyCalendarGrid`. A day tap opens `CalendarScreenKey(initialDate)` on
+  that day; the day list and month list stay on the calendar screen. The separate
+  「今日の予定」 list on Home was removed; 「今日やること」 follows the calendar.
+  Day cells name their entries in up to three one-line tinted strips (deadline
+  `errorContainer`, shift `primaryContainer`, other `secondaryContainer`; Hermes,
+  career, Today and shift/deadline entries before Google/device events) with a
+  `+N` overflow. Rejected: colored dots in day cells.
+- 2026-11-28 (Today rows): a mail or manaba tap opens `TodaySourceDetailSheet`, an
+  in-app reader with selectable body, copy, and the task's add/exclude/complete
+  controls. The browser (「Gmailで開く」/「Webで開く」) is only an explicit secondary
+  action inside the reader. Candidate rows keep 追加 / 除外 outside the row's click
+  area and show saving, the row's own failure with 再試行, and a confirmation with
+  元に戻す. Rejected: opening the browser on a mail tap and silent 除外 failures.
+- 2026-11-28 (manaba): sign-in happens in the app (`ManabaLoginScreen`, https-only
+  WebView under `CareerBrowserLease`); 「ログイン完了して連携」 sends the manaba
+  cookies to the server, which keeps the session; device cookies are cleared on exit.
+  Rejected: a desktop/SSH Playwright command as the main recovery path.
+- 2026-11-28 (calendar and workplace editors): both are full-screen forms
+  (`CalendarFormDialog`) with a fixed top bar holding Close and the one primary
+  action, and one scrolling column that owns IME padding. Rejected: editors in a
+  bottom sheet whose height and keyboard jumped on every focus change. Overtime
+  thresholds are entered in minutes; breaks follow per-workplace shift-length rules
+  (statutory preset 6h超45分・8h超60分) and are auto-filled until the user edits the
+  break; wages are effective-dated revisions (`YYYY-MM` → yen) and a shift with a
+  workplace stores no wage unless it is a deliberate override. Rejected: an
+  hour-only overtime threshold, one static default break, and one static wage.
+
 When the user rejects a design, record it here in the same change.
 
 ### Inputs
@@ -606,6 +636,12 @@ uses one tonal surface as an actionable object. Keep subsequent tasks in
 flat rows. Show the candidate count and the number still unverified in the same
 disclosure control. Summarize incomplete sources in a separate disclosure with
 their recovery instructions inside.
+
+On Home the month calendar comes first and is the schedule view; 「今日やること」
+lists overdue, active and candidate work below it, then folded 完了済み and
+詳細・対象外 (excluded or closed items and sources needing attention) only when
+non-empty. A source that needs the user is one inline notice whose action fixes it
+(manaba → 「ログイン」). Mail and manaba rows open the in-app reader.
 
 Pull-to-refresh reloads Home sources and checks for app updates without starting Today LLM synthesis.
 「今の情報で調べる」 is the explicit text action for manual LLM synthesis.

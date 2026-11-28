@@ -2,6 +2,10 @@ package com.m57.hermescontrol.calendar
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 import java.text.NumberFormat
 import java.time.Duration
 import java.time.LocalDate
@@ -12,7 +16,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
+import kotlin.math.round
 
 internal val CALENDAR_ZONE: ZoneId = ZoneId.of("Asia/Tokyo")
 private val TIMESTAMP_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm")
@@ -51,6 +55,7 @@ data class CalendarEntry(
     @SerialName("google_event_id") val googleEventId: String? = null,
     @SerialName("all_day") val allDay: Boolean = false,
     val readonly: Boolean = false,
+    @SerialName("hourly_yen_is_override") val hourlyYenIsOverride: Boolean = false,
 ) {
     val isShift: Boolean get() = kind == "shift"
     val isDeadline: Boolean get() = kind == "deadline"
@@ -206,6 +211,59 @@ data class CalendarDeleteResponse(
 // --- Workplaces & Payroll ---
 
 @Serializable
+data class WageRateEntry(
+    @SerialName("effective_from") val effectiveFrom: String,
+    @SerialName("hourly_yen") val hourlyYen: Int,
+    @SerialName("night_multiplier") val nightMultiplier: Double? = null,
+    @SerialName("overtime_multiplier") val overtimeMultiplier: Double? = null,
+    @SerialName("weekend_bonus_yen") val weekendBonusYen: Int? = null,
+    @SerialName("transport_yen") val transportYen: Int? = null,
+    val note: String = "",
+)
+
+@Serializable
+data class BreakRule(
+    @SerialName("min_shift_minutes") val minShiftMinutes: Int,
+    @SerialName("break_minutes") val breakMinutes: Int,
+)
+
+data class ResolvedWorkplaceRate(
+    val hourlyYen: Int,
+    val nightMultiplier: Double,
+    val overtimeMultiplier: Double,
+    val weekendBonusYen: Int,
+    val transportYen: Int,
+    val effectiveFrom: String?,
+)
+
+fun Workplace.effectiveRateForDate(dateIso: String): ResolvedWorkplaceRate {
+    val day = dateIso.take(10)
+    val match = wageRates.map { rate ->
+        val start = if (rate.effectiveFrom.length == 7) rate.effectiveFrom + "-01" else rate.effectiveFrom
+        start to rate
+    }.filter { it.first <= day }.maxByOrNull { it.first }
+    val tier = match?.second
+    return ResolvedWorkplaceRate(
+        tier?.hourlyYen ?: hourlyYen,
+        tier?.nightMultiplier ?: nightMultiplier,
+        tier?.overtimeMultiplier ?: overtimeMultiplier,
+        tier?.weekendBonusYen ?: weekendBonusYen,
+        tier?.transportYen ?: transportYen,
+        match?.first,
+    )
+}
+
+fun Workplace.currentEffectiveHourlyYen(today: LocalDate = currentJstDate()): Int =
+    effectiveRateForDate(today.toString()).hourlyYen
+
+fun Workplace.defaultBreakMinutesForShift(shiftMinutes: Int): Int {
+    if (breakRules.isEmpty()) return defaultBreakMinutes
+    return breakRules.filter { it.minShiftMinutes <= shiftMinutes }.maxByOrNull { it.minShiftMinutes }?.breakMinutes ?: 0
+}
+
+fun formatOvertimeThresholdJa(minutes: Int): String = "${formatDurationJa(minutes)}（${minutes}分）"
+
+@Serializable
 data class Workplace(
     val id: String,
     val name: String,
@@ -219,8 +277,15 @@ data class Workplace(
     @SerialName("cutoff_day") val cutoffDay: Int = 0,
     @SerialName("color_key") val colorKey: String = "primary",
     val archived: Boolean = false,
+    @SerialName("wage_rates") val wageRates: List<WageRateEntry> = emptyList(),
+    @SerialName("break_rules") val breakRules: List<BreakRule> = emptyList(),
+    @SerialName("current_hourly_yen") val currentHourlyYen: Int? = null,
 )
 
+// Distinguishes older callers omitting rules from an editor intentionally clearing a list.
+private val omittedWorkplaceRules: List<Nothing> = java.util.Collections.unmodifiableList(ArrayList())
+
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class WorkplaceRequest(
     val id: String? = null,
@@ -235,7 +300,16 @@ data class WorkplaceRequest(
     @SerialName("cutoff_day") val cutoffDay: Int = 0,
     @SerialName("color_key") val colorKey: String = "primary",
     val archived: Boolean = false,
-)
+    @kotlinx.serialization.EncodeDefault @SerialName("wage_rates") val wageRates: List<WageRateEntry> = omittedWorkplaceRules,
+    @kotlinx.serialization.EncodeDefault @SerialName("break_rules") val breakRules: List<BreakRule> = omittedWorkplaceRules,
+) {
+    internal fun wirePayload(json: Json): JsonObject {
+        val fields = json.encodeToJsonElement(this).jsonObject.toMutableMap()
+        if (wageRates === omittedWorkplaceRules) fields.remove("wage_rates")
+        if (breakRules === omittedWorkplaceRules) fields.remove("break_rules")
+        return JsonObject(fields)
+    }
+}
 
 @Serializable
 data class WorkplacesResponse(
@@ -471,7 +545,8 @@ internal fun computeShiftPayPreview(
     val remBreak = max(0, breakMinutes - rawDay)
     val paidNight = max(0, rawNight - remBreak)
 
-    val effHourly = hourlyYen ?: workplace?.hourlyYen
+    val rate = workplace?.effectiveRateForDate(startDt.toLocalDate().toString())
+    val effHourly = hourlyYen ?: rate?.hourlyYen
     val hasAdvanced = workplace != null || transportOverride != null
     if (!hasAdvanced) {
         val base = effHourly?.let { paid * it / 60 }
@@ -488,11 +563,11 @@ internal fun computeShiftPayPreview(
             totalYen = base,
         )
     }
-    val nightMult = workplace?.nightMultiplier ?: 1.0
-    val otMult = workplace?.overtimeMultiplier ?: 1.0
+    val nightMult = rate?.nightMultiplier ?: 1.0
+    val otMult = rate?.overtimeMultiplier ?: 1.0
     val otThresh = workplace?.overtimeThresholdMinutes ?: 480
-    val wkBonus = workplace?.weekendBonusYen ?: 0
-    val transport = transportOverride ?: workplace?.transportYen ?: 0
+    val wkBonus = rate?.weekendBonusYen ?: 0
+    val transport = transportOverride ?: rate?.transportYen ?: 0
     val otMin = if (otMult > 1.0) max(0, paid - otThresh) else 0
     if (effHourly == null) {
         return ShiftPayPreview(
@@ -509,8 +584,8 @@ internal fun computeShiftPayPreview(
         )
     }
     val base = paid * effHourly / 60
-    val nightBonus = (paidNight * effHourly * max(0.0, nightMult - 1.0) / 60.0).roundToInt()
-    val otBonus = (otMin * effHourly * max(0.0, otMult - 1.0) / 60.0).roundToInt()
+    val nightBonus = round(paidNight * effHourly * max(0.0, nightMult - 1.0) / 60.0).toInt()
+    val otBonus = round(otMin * effHourly * max(0.0, otMult - 1.0) / 60.0).toInt()
     val isWeekend = startDt.dayOfWeek.value >= 6
     val weekendTotal = if (isWeekend && wkBonus > 0) paid * wkBonus / 60 else 0
     val wageOnly = base + nightBonus + otBonus + weekendTotal
@@ -829,7 +904,7 @@ internal fun validateCalendarInput(
                 start = startDt.format(TIMESTAMP_FORMATTER),
                 end = endDt.format(TIMESTAMP_FORMATTER),
                 breakMinutes = breakMinutes,
-                hourlyYen = hourlyYen ?: if (isShift) workplace?.hourlyYen else null,
+                hourlyYen = hourlyYen,
                 workplaceId = if (isShift) workplace?.id else null,
                 transportYen = transportYen,
                 note = noteText.trim().takeIf { it.isNotEmpty() },

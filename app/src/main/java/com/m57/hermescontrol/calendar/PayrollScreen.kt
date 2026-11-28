@@ -95,7 +95,7 @@ fun PayrollScreen() {
         showRefreshAction = false,
         actions = {
             IconButton(
-                onClick = { NavigationController.navigateTo(CalendarScreenKey) },
+                onClick = { NavigationController.navigateTo(CalendarScreenKey()) },
                 modifier = Modifier.testTag("payroll_open_calendar"),
             ) {
                 Icon(Icons.Outlined.CalendarMonth, contentDescription = "カレンダーを開く")
@@ -454,7 +454,12 @@ private fun WorkplacePresetRow(
 ) {
     val meta =
         buildList {
-            add("時給 ${formatYenJa(workplace.hourlyYen)}")
+            add("時給 ${formatYenJa(workplace.currentEffectiveHourlyYen())}")
+            if (workplace.wageRates.isNotEmpty()) add("改定${workplace.wageRates.size}件")
+            if (workplace.breakRules.isNotEmpty()) add("休憩ルール${workplace.breakRules.size}段階")
+            if (workplace.overtimeThresholdMinutes != 480) {
+                add("残業基準 ${formatDurationJa(workplace.overtimeThresholdMinutes)}")
+            }
             if (workplace.nightMultiplier > 1.0) add("深夜 ×${workplace.nightMultiplier}")
             if (workplace.weekendBonusYen > 0) add("土日 +${workplace.weekendBonusYen}円")
             if (workplace.transportYen > 0) add("交通費 ${formatYenJa(workplace.transportYen)}")

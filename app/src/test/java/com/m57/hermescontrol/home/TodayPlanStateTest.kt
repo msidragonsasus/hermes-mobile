@@ -29,6 +29,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import retrofit2.HttpException
 import retrofit2.Response
 import java.io.IOException
@@ -58,6 +59,52 @@ class TodayPlanStateTest {
 
     @After
     fun cleanup() = unmockkAll()
+
+    @Test
+    fun taskDetailCacheIsMemoryOnlyAndScopedToConnectionEpoch() = runTest {
+        val state = TodayPlanState(scope, repository)
+        val first = TodayTaskSourceResponse(task_id = "one", body = "first")
+        coEvery { api.todayTaskSource("default", "one") } returnsMany listOf(first, first.copy(body = "new"), first.copy(body = "other"))
+        assertEquals("first", state.loadTaskSource("one").getOrThrow().body)
+        assertEquals("first", state.loadTaskSource("one").getOrThrow().body)
+        assertEquals("new", state.loadTaskSource("one", forceRefresh = true).getOrThrow().body)
+        epochs.value = 2L
+        assertEquals("other", state.loadTaskSource("one").getOrThrow().body)
+        scope = "second"
+        assertTrue(state.loadTaskSource("one").isFailure)
+        coVerify(exactly = 3) { api.todayTaskSource("default", "one") }
+        coVerify { dao wasNot Called }
+    }
+
+    @Test
+    fun writeResultMatchesAcknowledgementOrRowFailure() = runTest {
+        val state = restored(planWith(open))
+        val change = TodayChange.Interest(false)
+        coEvery { api.setTodayInterest("default", open.id, any()) } throws IOException()
+        assertFalse(state.writeWithResult(open, change))
+        assertEquals(change, state.failures[open.id]?.change)
+        coEvery { api.setTodayInterest("default", open.id, any()) } returns planWith().copy(dismissed_tasks = listOf(open))
+        assertTrue(state.writeWithResult(open, change))
+        assertNull(state.failures[open.id])
+    }
+
+    @Test
+    fun profileFirstCallsBuildRealRetrofitRequests() = runTest {
+        okhttp3.mockwebserver.MockWebServer().use { server ->
+            val client = retrofit2.Retrofit.Builder().baseUrl(server.url("/"))
+                .addConverterFactory(Json.asConverterFactory("application/json".toMediaType())).build()
+                .create(HermesApiService::class.java)
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("""{"task_id":"a"}"""))
+            assertEquals("a", client.todayTaskSource("primary", "a").task_id)
+            assertEquals("/api/plugins/today_home/tasks/a/source?profile=primary", server.takeRequest().path)
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("{}"))
+            client.setTodayInterest("primary", "a", TodayInterest(false))
+            val request = server.takeRequest()
+            assertEquals("/api/plugins/today_home/tasks/a/interest?profile=primary", request.path)
+            assertEquals("PUT", request.method)
+            assertEquals("""{"interested":false}""", request.body.readUtf8())
+        }
+    }
 
     @Test
     fun responseFromPreviousConnectionCannotEnterNewScopeOrCache() =

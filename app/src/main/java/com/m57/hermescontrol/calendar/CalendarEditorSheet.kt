@@ -6,17 +6,11 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
@@ -26,15 +20,13 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import com.m57.hermescontrol.home.HomeFailure
@@ -121,9 +114,18 @@ internal fun CalendarEditorSheet(
     var breakText by rememberSaveable(sheetKey) {
         mutableStateOf(existing?.breakMinutes?.takeIf { it > 0 }?.toString().orEmpty())
     }
+    // Blank inherits the workplace's effective-dated wage; only a real override is pre-filled.
     var hourlyYenText by rememberSaveable(sheetKey) {
-        mutableStateOf(existing?.hourlyYen?.toString().orEmpty())
+        mutableStateOf(
+            existing
+                ?.takeIf { it.hourlyYenIsOverride || it.workplaceId == null }
+                ?.hourlyYen
+                ?.toString()
+                .orEmpty(),
+        )
     }
+    var breakEditedManually by rememberSaveable(sheetKey) { mutableStateOf(existing != null) }
+    var breakAutoFilled by rememberSaveable(sheetKey) { mutableStateOf(false) }
     var transportText by rememberSaveable(sheetKey) {
         mutableStateOf(existing?.transportYen?.toString().orEmpty())
     }
@@ -145,6 +147,18 @@ internal fun CalendarEditorSheet(
 
     val selectedWorkplace = remember(workplaces, selectedWorkplaceId) {
         workplaces.firstOrNull { it.id == selectedWorkplaceId }
+    }
+    val resolvedRate = remember(selectedWorkplace, startDate) { selectedWorkplace?.effectiveRateForDate(startDate) }
+
+    // Break follows the workplace's shift-length rules until the user types their own value.
+    LaunchedEffect(kind, startDate, startTime, endDate, endTime, selectedWorkplace, breakEditedManually) {
+        val workplace = selectedWorkplace
+        if (kind != "shift" || workplace == null || breakEditedManually) return@LaunchedEffect
+        val minutes = durationMinutes("${startDate.trim()}T${startTime.trim()}", "${endDate.trim()}T${endTime.trim()}")
+        if (minutes == null || minutes <= 0) return@LaunchedEffect
+        val suggested = workplace.defaultBreakMinutesForShift(minutes)
+        breakText = if (suggested > 0) suggested.toString() else ""
+        breakAutoFilled = true
     }
 
     val validation =
@@ -181,29 +195,31 @@ internal fun CalendarEditorSheet(
         }
 
     val coroutine = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val spacing = LocalSpacing.current
+    val focusManager = LocalFocusManager.current
+    val (textKeys, textActions) = formKeyboard(focusManager)
+    val (numberKeys, numberActions) = formKeyboard(focusManager, KeyboardType.Number)
+    val (lastKeys, lastActions) = formKeyboard(focusManager, last = true)
 
-    ModalBottomSheet(
-        onDismissRequest = { if (!saving) onDismiss() },
-        sheetState = sheetState,
+    CalendarFormDialog(
+        title = if (existing == null) "予定・シフト・締切を追加" else "予定・シフトを編集",
+        primaryLabel = if (saving) "保存中…" else if (existing == null) "追加" else "保存",
+        primaryEnabled = !saving && validation is EntryValidation.Valid,
+        onPrimary = {
+            val valid = validation as? EntryValidation.Valid ?: return@CalendarFormDialog
+            coroutine.launch {
+                submitError = null
+                onSave(existing?.id, valid.request).fold(
+                    onSuccess = { onDismiss() },
+                    onFailure = { error -> submitError = calendarErrorMessage(error) },
+                )
+            }
+        },
+        onDismiss = { if (!saving) onDismiss() },
+        dismissEnabled = !saving,
         modifier = Modifier.testTag("calendar_editor_sheet"),
     ) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .imePadding()
-                    .navigationBarsPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = spacing.lg)
-                    .padding(bottom = spacing.xl),
-            verticalArrangement = Arrangement.spacedBy(spacing.md),
-        ) {
-            Text(
-                text = if (existing == null) "予定・シフト・締切を追加" else "予定・シフトを編集",
-                style = MaterialTheme.typography.titleLarge,
-            )
+        run {
 
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(spacing.sm),
@@ -266,17 +282,14 @@ internal fun CalendarEditorSheet(
                                     if (title.isBlank() || title == prevName) {
                                         title = wp.name
                                     }
-                                    hourlyYenText = wp.hourlyYen.toString()
-                                    if (wp.defaultBreakMinutes > 0) {
-                                        breakText = wp.defaultBreakMinutes.toString()
-                                    }
-                                    if (wp.transportYen > 0) {
-                                        transportText = wp.transportYen.toString()
-                                    } else {
-                                        transportText = ""
-                                    }
+                                    // Inherit wage and transport from the workplace's dated rates.
+                                    hourlyYenText = ""
+                                    transportText = ""
+                                    breakEditedManually = false
                                 },
-                                label = { Text("${wp.name} (${formatYenJa(wp.hourlyYen)})") },
+                                label = {
+                                    Text("${wp.name} (${formatYenJa(wp.effectiveRateForDate(startDate).hourlyYen)})")
+                                },
                                 enabled = !saving,
                             )
                         }
@@ -310,6 +323,8 @@ internal fun CalendarEditorSheet(
                 },
                 singleLine = true,
                 enabled = !saving,
+                keyboardOptions = textKeys,
+                keyboardActions = textActions,
                 modifier = Modifier.fillMaxWidth().testTag("calendar_title_input"),
             )
 
@@ -429,13 +444,22 @@ internal fun CalendarEditorSheet(
                         value = breakText,
                         onValueChange = {
                             breakText = it.filter(Char::isDigit)
+                            breakEditedManually = true
+                            breakAutoFilled = false
                             submitError = null
                         },
                         label = { Text("休憩（分）") },
                         placeholder = { Text("0") },
+                        supportingText =
+                            if (breakAutoFilled && selectedWorkplace != null) {
+                                { Text("勤務先ルールから自動入力") }
+                            } else {
+                                null
+                            },
                         singleLine = true,
                         enabled = !saving,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = numberKeys,
+                        keyboardActions = numberActions,
                         modifier = Modifier.weight(1f).testTag("calendar_break_input"),
                     )
                     HermesTextField(
@@ -445,10 +469,15 @@ internal fun CalendarEditorSheet(
                             submitError = null
                         },
                         label = { Text("時給（円・任意）") },
-                        placeholder = { Text(selectedWorkplace?.hourlyYen?.toString() ?: "1200") },
+                        placeholder = { Text(resolvedRate?.hourlyYen?.toString() ?: "1200") },
+                        supportingText =
+                            resolvedRate?.takeIf { hourlyYenText.isBlank() }?.let { rate ->
+                                { Text("自動: ${formatYenJa(rate.hourlyYen)}（${rate.effectiveFrom?.take(7) ?: "基本"}適用）") }
+                            },
                         singleLine = true,
                         enabled = !saving,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = numberKeys,
+                        keyboardActions = numberActions,
                         modifier = Modifier.weight(1f).testTag("calendar_wage_input"),
                     )
                 }
@@ -459,10 +488,11 @@ internal fun CalendarEditorSheet(
                         submitError = null
                     },
                     label = { Text("交通費（円・任意）") },
-                    placeholder = { Text(selectedWorkplace?.transportYen?.toString() ?: "0") },
+                    placeholder = { Text(resolvedRate?.transportYen?.toString() ?: "0") },
                     singleLine = true,
                     enabled = !saving,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    keyboardOptions = numberKeys,
+                    keyboardActions = numberActions,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -475,6 +505,8 @@ internal fun CalendarEditorSheet(
                 singleLine = false,
                 maxLines = 3,
                 enabled = !saving,
+                keyboardOptions = lastKeys,
+                keyboardActions = lastActions,
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -538,7 +570,7 @@ internal fun CalendarEditorSheet(
             if (existing != null) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(spacing.xs)) {
                     if (googleConnected && onPushGoogle != null) {
-                        OutlinedButton(
+                        TextButton(
                             onClick = {
                                 coroutine.launch {
                                     actionNotice = null
@@ -553,7 +585,7 @@ internal fun CalendarEditorSheet(
                             Text(if (existing.googleEventId != null) "Googleを再同期" else "Googleへ反映")
                         }
                     }
-                    OutlinedButton(
+                    TextButton(
                         onClick = {
                             coroutine.launch {
                                 val res =
@@ -582,48 +614,14 @@ internal fun CalendarEditorSheet(
             actionNotice?.let { InlineNotice(text = it, tone = NoticeTone.Info) }
             submitError?.let { InlineNotice(text = it, tone = NoticeTone.Error) }
 
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = spacing.xs),
-                horizontalArrangement = Arrangement.spacedBy(spacing.sm, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (existing != null) {
-                    TextButton(
-                        onClick = { showDeleteConfirm = true },
-                        enabled = !saving,
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        modifier = Modifier.testTag("calendar_delete_button"),
-                    ) {
-                        Text("削除")
-                    }
-                }
+            if (existing != null) {
                 TextButton(
-                    onClick = onDismiss,
+                    onClick = { showDeleteConfirm = true },
                     enabled = !saving,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("calendar_delete_button"),
                 ) {
-                    Text("キャンセル")
-                }
-                Button(
-                    onClick = {
-                        val valid = validation as? EntryValidation.Valid ?: return@Button
-                        coroutine.launch {
-                            submitError = null
-                            val result = onSave(existing?.id, valid.request)
-                            result.fold(
-                                onSuccess = {
-                                    sheetState.hide()
-                                    if (!sheetState.isVisible) onDismiss()
-                                },
-                                onFailure = { error ->
-                                    submitError = calendarErrorMessage(error)
-                                },
-                            )
-                        }
-                    },
-                    enabled = !saving && validation is EntryValidation.Valid,
-                    modifier = Modifier.testTag("calendar_save_button"),
-                ) {
-                    Text(if (saving) "保存中…" else if (existing == null) "追加" else "保存")
+                    Text("削除")
                 }
             }
         }
@@ -717,10 +715,7 @@ internal fun CalendarEditorSheet(
                             submitError = null
                             val result = onDelete(existing)
                             result.fold(
-                                onSuccess = {
-                                    sheetState.hide()
-                                    if (!sheetState.isVisible) onDismiss()
-                                },
+                                onSuccess = { onDismiss() },
                                 onFailure = { error ->
                                     submitError = calendarErrorMessage(error)
                                 },

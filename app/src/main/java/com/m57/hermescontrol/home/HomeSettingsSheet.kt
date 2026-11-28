@@ -1,6 +1,7 @@
 package com.m57.hermescontrol.home
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -16,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,11 +25,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.m57.hermescontrol.NavigationController
 import com.m57.hermescontrol.SettingsGoogleConnection
+import com.m57.hermescontrol.theme.LocalHermesStatusColors
 import com.m57.hermescontrol.ui.common.HermesTextField
 import com.m57.hermescontrol.ui.common.InlineNotice
 import com.m57.hermescontrol.ui.common.NoticeTone
@@ -55,16 +59,19 @@ internal fun HomeSettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val coroutine = rememberCoroutineScope()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        // One inset owner: the column pads for the navigation bar and IME exactly once.
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         modifier = Modifier.testTag("home_settings_sheet"),
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .imePadding()
                 .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
         ) {
@@ -124,7 +131,20 @@ internal fun HomeSettingsSheet(
                     )
                 }
             } else {
-                TodayPlanSettings(scope, settings, today.busy, saveSettings) {
+                TodayPlanSettings(
+                    scope = scope,
+                    settings = settings,
+                    actionBusy = today.busy,
+                    saveSettings = saveSettings,
+                    loadManabaStatus = today::loadManabaStatus,
+                    onManabaLogin = { url ->
+                        coroutine.launch {
+                            sheetState.hide()
+                            onDismiss()
+                            NavigationController.navigateTo(ManabaLoginKey(url))
+                        }
+                    },
+                ) {
                     sheetState.hide()
                     if (!sheetState.isVisible) onDismiss()
                 }
@@ -164,6 +184,8 @@ private fun TodayPlanSettings(
     settings: TodaySettings,
     actionBusy: Boolean,
     saveSettings: suspend (TodaySettings) -> TodaySaveResult,
+    loadManabaStatus: (suspend () -> Result<ManabaStatusResponse>)? = null,
+    onManabaLogin: ((String) -> Unit)? = null,
     onSaved: suspend () -> Unit,
 ) {
     val coroutine = rememberCoroutineScope()
@@ -173,6 +195,10 @@ private fun TodayPlanSettings(
     var result by remember(scope) { mutableStateOf<TodaySaveResult?>(null) }
     var saving by remember(scope) { mutableStateOf(false) }
     val busy = actionBusy || saving
+    var manabaStatus by remember(scope) { mutableStateOf<ManabaStatusResponse?>(null) }
+    LaunchedEffect(scope, settings.manaba_url) {
+        loadManabaStatus?.invoke()?.onSuccess { manabaStatus = it }
+    }
     val code = (result as? TodaySaveResult.InvalidInput)?.code
     val emailError =
         when {
@@ -230,7 +256,45 @@ private fun TodayPlanSettings(
             modifier = Modifier.padding(horizontal = 8.dp),
             shapes = ButtonDefaults.shapes(),
         ) { Text("一橋大学のmanabaを使う") }
-        SettingsFootnote("manabaの初回ログインはサーバー側の準備が必要です。未接続の間は未確認と表示します。")
+        if (onManabaLogin != null) {
+            val linked = manabaStatus?.session_saved == true
+            SettingsRow(
+                "manabaにログイン",
+                subtitle =
+                    when {
+                        manabaStatus == null -> "連携状態を確認しています"
+                        linked ->
+                            listOfNotNull(
+                                "連携済み",
+                                manabaStatus?.checked_at?.takeIf(String::isNotBlank)?.let { "最終確認 " + todayShortTime(it) },
+                            ).joinToString(" · ")
+                        else -> "未連携 · 大学のログイン画面をアプリ内で開きます"
+                    },
+                subtitleColor = if (manabaStatus != null && !linked) LocalHermesStatusColors.current.warning else Color.Unspecified,
+                chevron = true,
+                enabled = !busy,
+                modifier = Modifier.testTag("home_manaba_login"),
+                onClick = {
+                    val url = manaba.trim().ifBlank { MANABA_DEFAULT_URL }
+                    if (url == settings.manaba_url) {
+                        onManabaLogin(url)
+                    } else {
+                        // Save the address first so the server checks the manaba the user signs in to.
+                        saving = true
+                        result = null
+                        coroutine.launch {
+                            try {
+                                val saved = saveSettings(TodaySettings(email.trim(), url, enabled))
+                                if (saved == TodaySaveResult.Ok) onManabaLogin(url) else result = saved
+                            } finally {
+                                saving = false
+                            }
+                        }
+                    }
+                },
+            )
+        }
+        SettingsFootnote("manabaはアプリ内でログインして連携します。ログイン状態はサーバー内にだけ保存され、未連携の間は未確認と表示します。")
         SettingsRow(
             "ホームを開いた日に確認する",
             checked = enabled,

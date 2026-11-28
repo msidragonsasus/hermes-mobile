@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Payments
@@ -37,7 +38,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -53,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -62,17 +63,21 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.m57.hermescontrol.HermesControlApp
 import com.m57.hermescontrol.NavigationController
 import com.m57.hermescontrol.SettingsConnection
 import com.m57.hermescontrol.data.local.AppScope
 import com.m57.hermescontrol.data.local.AuthManager
-import com.m57.hermescontrol.home.HomeChevron
 import com.m57.hermescontrol.home.HomeFailure
 import com.m57.hermescontrol.home.HomeFoldRow
+import com.m57.hermescontrol.home.TodaySourceDetailSheet
+import com.m57.hermescontrol.home.TodaySourceTarget
+import com.m57.hermescontrol.home.rememberTodayPlanState
 import com.m57.hermescontrol.theme.LocalHermesStatusColors
 import com.m57.hermescontrol.theme.LocalSpacing
 import com.m57.hermescontrol.ui.common.CompactListRow
@@ -91,7 +96,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 
 @Composable
-fun CalendarScreen() {
+fun CalendarScreen(initialDate: String? = null) {
     val context = LocalContext.current
     val app = context.applicationContext as HermesControlApp
     val auth by AuthManager.contextFlow.collectAsState()
@@ -103,6 +108,17 @@ fun CalendarScreen() {
     var inspectEntry by remember { mutableStateOf<CalendarEntry?>(null) }
     var showSyncSheet by remember { mutableStateOf(false) }
     var expandMonthList by rememberSaveable(scope) { mutableStateOf(false) }
+    var sourceTarget by remember { mutableStateOf<TodaySourceTarget?>(null) }
+    val todayPlan = rememberTodayPlanState(scope, app.homeRepository)
+    // Home opens a tapped day here; select it once per key so later month changes stick.
+    var appliedInitialDate by rememberSaveable(scope) { mutableStateOf<String?>(null) }
+    LaunchedEffect(controller, initialDate) {
+        val date = initialDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        if (date != null && appliedInitialDate != initialDate) {
+            appliedInitialDate = initialDate
+            controller.selectDate(date)
+        }
+    }
 
     LaunchedEffect(controller) {
         controller.restoreCachedCurrentMonth()
@@ -120,7 +136,19 @@ fun CalendarScreen() {
     val dayEntries = remember(entries, controller.selectedDate) { entriesForDate(entries, controller.selectedDate) }
 
     fun handleEntryClick(entry: CalendarEntry) {
-        if (entry.isExternal || entry.source in setOf("career", "today_home")) {
+        val taskId = entry.sourceRef?.takeIf { entry.source == "today_home" }?.removePrefix("today_home:")
+        if (!taskId.isNullOrBlank()) {
+            // Mail and manaba deadlines open their content in the app, not a browser.
+            sourceTarget =
+                TodaySourceTarget(
+                    taskId = taskId,
+                    title = entry.title,
+                    source = "today_home",
+                    deadline = entry.start,
+                    reason = entry.note,
+                    url = entry.url,
+                )
+        } else if (entry.isExternal || entry.source in setOf("career", "today_home")) {
             inspectEntry = entry
         } else {
             editorTarget = CalendarEditorTarget.Edit(entry)
@@ -311,6 +339,16 @@ fun CalendarScreen() {
         )
     }
 
+    sourceTarget?.let { target ->
+        TodaySourceDetailSheet(
+            target = target,
+            todayPlan = todayPlan,
+            now = java.time.Instant.now(),
+            onAfterMutation = { coroutine.launch { controller.loadMonth(controller.activeMonth) } },
+            onDismiss = { sourceTarget = null },
+        )
+    }
+
     if (showSyncSheet) {
         CalendarSyncSheet(
             settings = controller.settings,
@@ -401,12 +439,12 @@ private fun ExternalEntryDetailSheet(
                 horizontalArrangement = Arrangement.spacedBy(spacing.sm),
             ) {
                 entry.url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }?.let { link ->
-                    OutlinedButton(onClick = { runCatching { uriHandler.openUri(link) } }) {
+                    TextButton(onClick = { runCatching { uriHandler.openUri(link) } }) {
                         Text("リンクを開く")
                     }
                 }
                 if (googleConnected && entry.source in setOf("career", "today_home")) {
-                    OutlinedButton(
+                    TextButton(
                         onClick = {
                             coroutine.launch {
                                 onPushGoogle(entry.id).fold(
@@ -421,7 +459,7 @@ private fun ExternalEntryDetailSheet(
                     }
                 }
                 if (entry.source != "device") {
-                    OutlinedButton(
+                    TextButton(
                         onClick = {
                             coroutine.launch {
                                 val res =
@@ -589,124 +627,177 @@ private fun MonthSummaryStrip(
     }
 }
 
+/** Entries the agent or the user put in Hermes come first; synced Google/device events follow. */
+internal fun calendarCellOrder(entries: List<CalendarEntry>): List<CalendarEntry> =
+    entries.sortedWith(
+        compareBy<CalendarEntry>(
+            { if (it.isDeadline || it.isShift || it.source in CALENDAR_AGENT_SOURCES) 0 else 1 },
+            { !it.allDay },
+            { it.start },
+            { it.id },
+        ),
+    )
+
+private val CALENDAR_AGENT_SOURCES = setOf("hermes", "career", "today_home")
+private val CELL_PREFIX = Regex("""^\s*[\[【](シフト|締切)[\]】]\s*""")
+
+/** The short title written inside a day cell (`コンビニ`, `面接`), never a dot. */
+internal fun calendarCellLabel(entry: CalendarEntry): String {
+    val title = CELL_PREFIX.replace(entry.title, "").trim()
+    return title.ifEmpty { entry.workplaceName?.trim().orEmpty() }.ifEmpty { entry.sourceLabelJa() }
+}
+
+private const val CELL_MAX_LABELS = 3
+
+/**
+ * The month grid shared by Home and the calendar screen (user decision 2026-11-28): each day
+ * names its entries in up to three one-line tinted strips instead of colored dots.
+ * [selectedDate] is null where a tap navigates instead of selecting (Home).
+ */
 @Composable
-private fun MonthlyCalendarGrid(
+internal fun MonthlyCalendarGrid(
     month: YearMonth,
-    selectedDate: LocalDate,
+    selectedDate: LocalDate?,
     today: LocalDate,
     entries: List<CalendarEntry>,
     onSelectDate: (LocalDate) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val cells = remember(month) { monthGridDays(month) }
     val weeks = remember(cells) { cells.chunked(7) }
+    val byDate =
+        remember(entries, month) {
+            cells.filterNotNull().associateWith { calendarCellOrder(entriesForDate(entries, it)) }
+        }
     val dayHeaders = listOf("日", "月", "火", "水", "木", "金", "土")
+    val colors = MaterialTheme.colorScheme
     val statusColors = LocalHermesStatusColors.current
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = modifier.fillMaxWidth().testTag("calendar_month_grid")) {
         Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            dayHeaders.forEach { label ->
+            dayHeaders.forEachIndexed { index, label ->
                 Text(
                     text = label,
                     modifier = Modifier.weight(1f),
                     textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall,
+                    color =
+                        when (index) {
+                            0 -> statusColors.error
+                            else -> colors.onSurfaceVariant
+                        },
                 )
             }
         }
         weeks.forEach { week ->
-            Row(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = colors.outlineVariant)
+            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                 week.forEach { date ->
                     if (date == null) {
-                        Box(modifier = Modifier.weight(1f).height(50.dp))
+                        Box(modifier = Modifier.weight(1f).heightIn(min = 74.dp))
                     } else {
-                        val dayItems = entriesForDate(entries, date)
-                        val shiftCount = dayItems.count { it.isShift }
-                        val deadlineCount = dayItems.count { it.isDeadline }
-                        val eventCount = dayItems.size - shiftCount - deadlineCount
-                        val isSelected = date == selectedDate
-                        val isToday = date == today
-                        val description =
-                            buildString {
-                                append("${date.monthValue}月${date.dayOfMonth}日")
-                                if (shiftCount > 0) append("、勤務${shiftCount}件")
-                                if (deadlineCount > 0) append("、締切${deadlineCount}件")
-                                if (eventCount > 0) append("、予定${eventCount}件")
-                            }
-                        Box(
-                            modifier =
-                                Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 50.dp)
-                                    .padding(2.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (isSelected) {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.surface
-                                        },
-                                    ).clickable(role = Role.Button) { onSelectDate(date) }
-                                    .semantics {
-                                        selected = isSelected
-                                        contentDescription = description
-                                    }.padding(vertical = 4.dp, horizontal = 2.dp),
-                            contentAlignment = Alignment.TopCenter,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Text(
-                                    text = date.dayOfMonth.toString(),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (isToday || isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color =
-                                        when {
-                                            isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
-                                            isToday -> MaterialTheme.colorScheme.primary
-                                            else -> MaterialTheme.colorScheme.onSurface
-                                        },
-                                )
-                                if (shiftCount > 0 || deadlineCount > 0 || eventCount > 0) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        repeat(deadlineCount.coerceAtMost(2)) {
-                                            Box(
-                                                modifier =
-                                                    Modifier
-                                                        .size(5.dp)
-                                                        .clip(CircleShape)
-                                                        .background(statusColors.error),
-                                            )
-                                        }
-                                        repeat(shiftCount.coerceAtMost(2)) {
-                                            Box(
-                                                modifier =
-                                                    Modifier
-                                                        .size(5.dp)
-                                                        .clip(CircleShape)
-                                                        .background(MaterialTheme.colorScheme.primary),
-                                            )
-                                        }
-                                        repeat(eventCount.coerceAtMost(2)) {
-                                            Box(
-                                                modifier =
-                                                    Modifier
-                                                        .size(5.dp)
-                                                        .clip(CircleShape)
-                                                        .background(MaterialTheme.colorScheme.tertiary),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        CalendarDayCell(
+                            date = date,
+                            items = byDate[date].orEmpty(),
+                            selected = date == selectedDate,
+                            today = date == today,
+                            onClick = { onSelectDate(date) },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        )
                     }
                 }
             }
+        }
+        HorizontalDivider(color = colors.outlineVariant)
+    }
+}
+
+@Composable
+private fun CalendarDayCell(
+    date: LocalDate,
+    items: List<CalendarEntry>,
+    selected: Boolean,
+    today: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val description =
+        buildString {
+            append("${date.monthValue}月${date.dayOfMonth}日")
+            if (today) append("、今日")
+            if (items.isEmpty()) append("、予定なし")
+            items.forEach { append("、").append(calendarCellLabel(it)) }
+        }
+    Column(
+        modifier =
+            modifier
+                .heightIn(min = 74.dp)
+                .clickable(role = Role.Button, onClick = onClick)
+                .semantics(mergeDescendants = true) {
+                    this.selected = selected
+                    contentDescription = description
+                }.padding(horizontal = 1.dp, vertical = 3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        val (numberBg, numberFg) =
+            when {
+                today -> colors.primary to colors.onPrimary
+                selected -> colors.primaryContainer to colors.onPrimaryContainer
+                else -> Color.Transparent to colors.onSurface
+            }
+        Box(
+            modifier =
+                Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(numberBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = date.dayOfMonth.toString(),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (today || selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = numberFg,
+                maxLines = 1,
+            )
+        }
+        items.take(CELL_MAX_LABELS).forEach { entry ->
+            val (bg, fg) =
+                when {
+                    entry.isDeadline -> colors.errorContainer to colors.onErrorContainer
+                    entry.isShift -> colors.primaryContainer to colors.onPrimaryContainer
+                    else -> colors.secondaryContainer to colors.onSecondaryContainer
+                }
+            Text(
+                text = calendarCellLabel(entry),
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+                color = fg,
+                textDecoration = if (entry.completed) TextDecoration.LineThrough else null,
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(bg)
+                        .padding(horizontal = 3.dp),
+            )
+        }
+        val rest = items.size - CELL_MAX_LABELS
+        if (rest > 0) {
+            Text(
+                text = "+$rest",
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                maxLines = 1,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.End,
+            )
         }
     }
 }
@@ -776,114 +867,77 @@ internal fun CalendarEntryRow(
     }
 }
 
+/**
+ * Only the calendar body on Home (user decision 2026-11-28): a compact month header and the
+ * shared grid. Tapping a day opens the calendar screen on that day; no day list on Home.
+ */
 @Composable
-internal fun HomeCalendarSection(
-    month: CalendarMonthResponse?,
-    failure: HomeFailure?,
-    today: LocalDate,
+internal fun HomeMonthCalendar(
+    source: HomeCalendarSource,
+    visible: Boolean,
+    onOpenDate: (LocalDate?) -> Unit,
+    onOpenPayroll: () -> Unit,
     first: Boolean,
-    onOpenCalendar: () -> Unit,
 ) {
-    val entries = month?.entries.orEmpty()
-    val todayEntries = remember(entries, today) { entriesForDate(entries, today) }
-    val nextEntry = remember(entries, today) { nextUpcomingEntry(entries, today) }
-    val summary = month?.summary
+    val coroutine = rememberCoroutineScope()
+    val today = currentJstDate()
+    val month = source.activeMonth
+    val entries = source.entries
 
-    Column(modifier = Modifier.fillMaxWidth().testTag("home_calendar_section")) {
-        SectionHeader(
-            title = "予定・シフト",
-            contentPadding = PaddingValues(top = if (first) 8.dp else 24.dp, bottom = 4.dp),
-            trailing = {
-                TextButton(
-                    onClick = onOpenCalendar,
-                    modifier = Modifier.testTag("home_calendar_open_button"),
-                ) {
-                    Text("カレンダー")
+    fun show(target: YearMonth) {
+        coroutine.launch { source.loadMonth(target, visible) }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth().padding(top = if (first) 0.dp else 8.dp).testTag("home_calendar_section")) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = { show(month.minusMonths(1)) }, modifier = Modifier.testTag("home_calendar_prev")) {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "前の月")
+            }
+            Text(
+                text = formatMonthTitleJa(month),
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                modifier = Modifier.testTag("home_calendar_month"),
+            )
+            IconButton(onClick = { show(month.plusMonths(1)) }, modifier = Modifier.testTag("home_calendar_next")) {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "次の月")
+            }
+            Spacer(Modifier.weight(1f))
+            if (month != YearMonth.from(today)) {
+                TextButton(onClick = { show(YearMonth.from(today)) }, modifier = Modifier.testTag("home_calendar_today")) {
+                    Text("今日")
                 }
-            },
+            }
+            TextButton(onClick = onOpenPayroll, modifier = Modifier.testTag("home_open_payroll_button")) {
+                Text("給与")
+            }
+            TextButton(onClick = { onOpenDate(null) }, modifier = Modifier.testTag("home_calendar_open_button")) {
+                Text("開く")
+            }
+        }
+        MonthlyCalendarGrid(
+            month = month,
+            selectedDate = null,
+            today = today,
+            entries = entries,
+            onSelectDate = { onOpenDate(it) },
         )
-        if (todayEntries.isNotEmpty()) {
-            todayEntries.forEach { entry ->
-                CalendarEntryRow(
-                    entry = entry,
-                    date = today,
-                    onClick = onOpenCalendar,
-                )
-            }
-            if (summary != null && summary.shiftCount > 0) {
-                val summaryLine =
-                    buildList {
-                        add("今月の勤務 ${summary.shiftCount}件")
-                        add(formatDurationJa(summary.paidMinutes))
-                        if (summary.estimatedYen > 0) add("概算 ${formatYenJa(summary.estimatedYen)}")
-                    }.joinToString(" · ")
-                Text(
-                    text = summaryLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-        } else {
-            val primaryText =
-                when {
-                    nextEntry != null -> {
-                        val nextDate = runCatching { LocalDate.parse(nextEntry.start.take(10)) }.getOrNull()
-                        val datePart = nextDate?.let { "${it.monthValue}月${it.dayOfMonth}日" }.orEmpty()
-                        val timePart = nextEntry.start.substring(11, 16)
-                        "次：${nextEntry.title}（$datePart $timePart）"
-                    }
-
-                    failure is HomeFailure.ServerOutdated -> {
-                        "カレンダーを開く"
-                    }
-
-                    else -> {
-                        "今日の予定・シフトはありません"
-                    }
-                }
-            val secondaryText =
-                when {
-                    failure is HomeFailure.ServerOutdated -> {
-                        "hermes_calendar プラグイン導入後に同期できます"
-                    }
-
-                    summary != null && summary.shiftCount > 0 -> {
-                        buildList {
-                            add("今月の勤務 ${summary.shiftCount}件")
-                            add(formatDurationJa(summary.paidMinutes))
-                            if (summary.estimatedYen > 0) add("概算 ${formatYenJa(summary.estimatedYen)}")
-                        }.joinToString(" · ")
-                    }
-
-                    else -> {
-                        "月間カレンダー・シフト管理を開く"
-                    }
-                }
-            CompactListRow(
-                onClick = onOpenCalendar,
-                leading = {
-                    Icon(
-                        imageVector = Icons.Outlined.CalendarMonth,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                },
-                trailing = { HomeChevron() },
-            ) {
-                Text(
-                    text = primaryText,
-                    style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = secondaryText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        val failure = source.failure
+        if (failure != null && source.month == null) {
+            InlineNotice(
+                text =
+                    if (failure is HomeFailure.ServerOutdated) {
+                        "hermes_calendar プラグイン導入後に予定を表示できます。"
+                    } else {
+                        "予定を読み込めませんでした。端末の予定だけを表示しています。"
+                    },
+                actionLabel = "再試行",
+                onAction = { show(month) },
+                modifier = Modifier.padding(top = 4.dp),
+            )
         }
     }
 }

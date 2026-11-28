@@ -5,8 +5,11 @@ import com.m57.hermescontrol.navigation.AppContribution
 import com.m57.hermescontrol.navigation.DestinationMetadata
 import kotlinx.serialization.Serializable
 
+/** [initialDate] (`YYYY-MM-DD`) opens the month containing that day with it selected. */
 @Serializable
-data object CalendarScreenKey : NavKey
+data class CalendarScreenKey(
+    val initialDate: String? = null,
+) : NavKey
 
 @Serializable
 data object PayrollScreenKey : NavKey

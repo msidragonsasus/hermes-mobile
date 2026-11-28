@@ -120,7 +120,7 @@ internal object ShellResume {
                 listOf(
                     CareerScreenKey,
                     PcPowerScreenKey,
-                    com.m57.hermescontrol.calendar.CalendarScreenKey,
+                    com.m57.hermescontrol.calendar.CalendarScreenKey(),
                     com.m57.hermescontrol.calendar.PayrollScreenKey,
                     AdvancedScreen,
                 ) +

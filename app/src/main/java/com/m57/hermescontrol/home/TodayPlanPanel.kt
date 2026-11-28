@@ -52,6 +52,7 @@ import com.m57.hermescontrol.ui.common.EmptyState
 import com.m57.hermescontrol.ui.common.InlineNotice
 import com.m57.hermescontrol.ui.common.LoadingState
 import com.m57.hermescontrol.ui.common.NoticeTone
+import com.m57.hermescontrol.ui.common.PrimaryPillButton
 import com.m57.hermescontrol.ui.common.SectionHeader
 import kotlinx.coroutines.launch
 import java.net.URI
@@ -76,6 +77,7 @@ internal fun TodayPlanPanel(
     onAfterChange: () -> Unit = {},
 ) {
     val coroutine = rememberCoroutineScope()
+    var sourceTarget by remember { mutableStateOf<TodaySourceTarget?>(null) }
     Column(Modifier.testTag("today_plan")) {
         TodayPlanContent(
             plan = state.plan,
@@ -114,6 +116,17 @@ internal fun TodayPlanPanel(
                 }
             },
             now = now,
+            onOpenSource = { sourceTarget = it.sourceTarget() },
+            onManabaLogin = { NavigationController.navigateTo(ManabaLoginKey(state.settings?.manaba_url)) },
+        )
+    }
+    sourceTarget?.let { target ->
+        TodaySourceDetailSheet(
+            target = target,
+            todayPlan = state,
+            now = now,
+            onAfterMutation = onAfterChange,
+            onDismiss = { sourceTarget = null },
         )
     }
 }
@@ -141,6 +154,10 @@ internal fun TodayPlanContent(
     offline: Boolean = false,
     additionalTimeline: List<HomeTimelineItem> = emptyList(),
     cacheWriteFailed: Boolean = false,
+    /** Opens the in-app mail/manaba reader; without it the row offers the original link. */
+    onOpenSource: ((TodayTask) -> Unit)? = null,
+    /** Opens the in-app manaba sign-in; without it the help shows the server command. */
+    onManabaLogin: (() -> Unit)? = null,
 ) {
     val spacing = LocalSpacing.current
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -173,6 +190,7 @@ internal fun TodayPlanContent(
             failure = failures[task.id],
             onChange = { onChange(task, it) },
             onRetry = { onRetry(task) },
+            onOpenSource = onOpenSource?.let { open -> { open(task) } },
         )
     }
 
@@ -338,7 +356,7 @@ internal fun TodayPlanContent(
             }
         }
     }
-    TodayCoverageNotice(plan?.coverage.orEmpty(), profile)
+    TodayCoverageNotice(plan?.coverage.orEmpty(), profile, onManabaLogin)
     if (cacheWriteFailed) {
         Text("オフライン用の保存を確認できませんでした。", style = MaterialTheme.typography.bodySmall, color = muted)
     }
@@ -432,6 +450,7 @@ private fun TodayTaskRow(
     failure: TodayRowFailure?,
     onChange: (TodayChange) -> Unit,
     onRetry: () -> Unit,
+    onOpenSource: (() -> Unit)? = null,
 ) {
     val spacing = LocalSpacing.current
     val uriHandler = LocalUriHandler.current
@@ -601,18 +620,28 @@ private fun TodayTaskRow(
                     if (fetched.isNotEmpty()) Text(fetched, style = MaterialTheme.typography.bodySmall, color = muted)
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(spacing.xs)) {
+                    // The in-app reader comes first; the browser stays inside the reader as an escape hatch.
+                    if (onOpenSource != null) {
+                        TextButton(
+                            onClick = onOpenSource,
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.testTag("today_open_source_${task.id}"),
+                        ) { Text("内容を見る") }
+                    }
                     TodayRowActions(task, role, now, idle, onChange)
-                    TextButton(
-                        onClick = {
-                            linkError =
-                                runCatching {
-                                    val uri = URI(task.url)
-                                    require(uri.scheme == "https" && uri.host != null && uri.userInfo == null)
-                                    uriHandler.openUri(task.url)
-                                }.isFailure
-                        },
-                        shapes = ButtonDefaults.shapes(),
-                    ) { Text("元の情報を開く") }
+                    if (onOpenSource == null) {
+                        TextButton(
+                            onClick = {
+                                linkError =
+                                    runCatching {
+                                        val uri = URI(task.url)
+                                        require(uri.scheme == "https" && uri.host != null && uri.userInfo == null)
+                                        uriHandler.openUri(task.url)
+                                    }.isFailure
+                            },
+                            shapes = ButtonDefaults.shapes(),
+                        ) { Text("元の情報を開く") }
+                    }
                 }
                 if (linkError) Text("元の情報を開けませんでした。", color = MaterialTheme.colorScheme.error)
                 if (mail != null && mail.additional.isNotEmpty()) {
@@ -689,6 +718,7 @@ private fun TodayChange.pendingText(): String =
 private fun TodayCoverageNotice(
     coverage: List<TodayCoverage>,
     profile: String,
+    onManabaLogin: (() -> Unit)? = null,
 ) {
     val spacing = LocalSpacing.current
     val problems = coverage.filter { it.state !in setOf("updated", "checked") }
@@ -748,7 +778,7 @@ private fun TodayCoverageNotice(
                     }
                 }
                 AnimatedVisibility(help == item.id) {
-                    TodayCoverageHelp(item, profile)
+                    TodayCoverageHelp(item, profile, onManabaLogin)
                 }
             }
         }
@@ -759,6 +789,7 @@ private fun TodayCoverageNotice(
 private fun TodayCoverageHelp(
     item: TodayCoverage,
     profile: String,
+    onManabaLogin: (() -> Unit)? = null,
 ) {
     val spacing = LocalSpacing.current
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -766,7 +797,17 @@ private fun TodayCoverageHelp(
         Modifier.fillMaxWidth().padding(start = 28.dp, bottom = spacing.sm).testTag("today_coverage_help_${item.id}"),
         verticalArrangement = Arrangement.spacedBy(spacing.xs),
     ) {
-        if (item.id == "manaba") {
+        if (item.id == "manaba" && onManabaLogin != null) {
+            Text(
+                "大学のログイン画面をアプリ内で開きます。ログイン状態はサーバー内にだけ保存されます。",
+                style = MaterialTheme.typography.bodySmall,
+                color = muted,
+            )
+            PrimaryPillButton(
+                onClick = onManabaLogin,
+                modifier = Modifier.testTag("today_manaba_login"),
+            ) { Text("アプリ内でmanabaにログイン") }
+        } else if (item.id == "manaba") {
             Text(
                 "manabaのログインはアプリではなく、Hermesサーバーで1回だけ行います。",
                 style = MaterialTheme.typography.bodySmall,

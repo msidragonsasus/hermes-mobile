@@ -26,6 +26,8 @@ internal class TodayPlanState(
     private val profile = AppScope.PROFILE
     private val api get() = ApiClient.hermesApi
     private val mutex = Mutex()
+    private val sourceCache = mutableMapOf<String, TodayTaskSourceResponse>()
+    private var sourceEpoch = -1L
     private var autoRequestedDay: String? = null
     private var refreshId: String? = null
     private var busyActions = 0
@@ -199,6 +201,7 @@ internal class TodayPlanState(
                 val saved = api.saveTodaySettings(profile, value)
                 if (!current(epoch)) return@operation
                 committed = true
+                sourceCache.clear()
                 settings = saved
                 refreshId = null
                 recent = null
@@ -217,6 +220,42 @@ internal class TodayPlanState(
             else -> TodaySaveResult.Failed(result)
         }
     }
+
+    private suspend fun <T> scopedRequest(action: suspend () -> T): Result<T> {
+        val epoch = AuthManager.connectionEpoch.value
+        return mutex.withLock {
+            if (sourceEpoch != epoch || !current(epoch)) {
+                sourceCache.clear()
+                sourceEpoch = epoch
+            }
+            try {
+                check(current(epoch) && AuthManager.isGatedMode())
+                val result = action()
+                if (!current(epoch)) {
+                    sourceCache.clear()
+                    error("connection_changed")
+                }
+                Result.success(result)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                Result.failure(error)
+            }
+        }
+    }
+
+    suspend fun loadTaskSource(taskId: String, forceRefresh: Boolean = false): Result<TodayTaskSourceResponse> =
+        scopedRequest {
+            sourceCache[taskId]?.takeUnless { forceRefresh } ?: api.todayTaskSource(profile, taskId).also {
+                sourceCache[taskId] = it
+            }
+        }
+
+    suspend fun loadManabaStatus(): Result<ManabaStatusResponse> = scopedRequest { api.manabaStatus(profile) }
+
+    suspend fun saveManabaSession(url: String, cookies: List<ManabaCookiePayload>): Result<ManabaSessionResponse> =
+        scopedRequest { api.saveManabaSession(profile, ManabaSessionRequest(url, cookies)) }
+
+    suspend fun deleteManabaSession(): Result<ManabaSessionResponse> = scopedRequest { api.deleteManabaSession(profile) }
 
     /** The change in flight per task. Only that row waits; the rest of the list stays usable. */
     val pending = mutableStateMapOf<String, TodayChange>()
@@ -253,17 +292,22 @@ internal class TodayPlanState(
         task: TodayTask,
         change: TodayChange,
     ) {
+        writeWithResult(task, change)
+    }
+
+    suspend fun writeWithResult(task: TodayTask, change: TodayChange): Boolean {
         val epoch = AuthManager.connectionEpoch.value
-        if (!current(epoch) || task.id in pending) return
+        if (!current(epoch) || task.id in pending) return false
         pending[task.id] = change
         failures.remove(task.id)
         var missing = false
+        var committed = false
         try {
             mutex.withLock {
-                if (!current(epoch)) return
+                if (!current(epoch)) return false
                 if (!AuthManager.isGatedMode()) {
                     failures[task.id] = todayRowFailure(HomeFailure.NotGated, change, missing = false)
-                    return
+                    return false
                 }
                 val value =
                     when (change) {
@@ -275,9 +319,10 @@ internal class TodayPlanState(
                             api.setTodayInterest(profile, task.id, TodayInterest(change.interested))
                         }
                     }
-                if (!current(epoch)) return
+                if (!current(epoch)) return false
                 accept(value, epoch)
-                if (!current(epoch)) return
+                if (!current(epoch)) return false
+                committed = true
                 val wasActionable = task.actionability == TODAY_ACTIONABLE
                 recent = if (change == TodayChange.Done(false)) null else TodayRecent(task.id, change, wasActionable)
             }
@@ -299,6 +344,7 @@ internal class TodayPlanState(
         }
         // The server no longer has this task; show its current list rather than a dead row.
         if (missing) load(allowAutomatic = false)
+        return committed
     }
 }
 

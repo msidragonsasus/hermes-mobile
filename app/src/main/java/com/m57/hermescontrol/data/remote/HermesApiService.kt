@@ -191,6 +191,28 @@ interface HermesApiService {
         @Query("profile") profile: String,
     ): com.m57.hermescontrol.home.TodayPlan
 
+    // Retrofit requires @Path before @Query; the public calls keep the profile-first convention.
+    suspend fun todayTaskSource(profile: String, id: String): com.m57.hermescontrol.home.TodayTaskSourceResponse =
+        todayTaskSourceById(id, profile)
+
+    @GET("api/plugins/today_home/tasks/{id}/source")
+    suspend fun todayTaskSourceById(
+        @Path("id") id: String,
+        @Query("profile") profile: String,
+    ): com.m57.hermescontrol.home.TodayTaskSourceResponse
+
+    @GET("api/plugins/today_home/manaba/status")
+    suspend fun manabaStatus(@Query("profile") profile: String): com.m57.hermescontrol.home.ManabaStatusResponse
+
+    @POST("api/plugins/today_home/manaba/session")
+    suspend fun saveManabaSession(
+        @Query("profile") profile: String,
+        @Body request: com.m57.hermescontrol.home.ManabaSessionRequest,
+    ): com.m57.hermescontrol.home.ManabaSessionResponse
+
+    @DELETE("api/plugins/today_home/manaba/session")
+    suspend fun deleteManabaSession(@Query("profile") profile: String): com.m57.hermescontrol.home.ManabaSessionResponse
+
     @GET("api/plugins/today_home/settings")
     suspend fun todaySettings(
         @Query("profile") profile: String,
@@ -208,18 +230,30 @@ interface HermesApiService {
         @Body request: com.m57.hermescontrol.home.TodayRefresh,
     ): com.m57.hermescontrol.home.TodayPlan
 
-    @PATCH("api/plugins/today_home/tasks/{id}")
     suspend fun completeTodayTask(
-        @Query("profile") profile: String,
+        profile: String,
+        id: String,
+        request: com.m57.hermescontrol.home.TodayCompletion,
+    ): com.m57.hermescontrol.home.TodayPlan = completeTodayTaskById(id, profile, request)
+
+    @PATCH("api/plugins/today_home/tasks/{id}")
+    suspend fun completeTodayTaskById(
         @Path("id") id: String,
+        @Query("profile") profile: String,
         @Body request: com.m57.hermescontrol.home.TodayCompletion,
     ): com.m57.hermescontrol.home.TodayPlan
 
     /** Persists 対象外 (false) / やることに追加 (true) by task ID; returns the whole plan. */
-    @PUT("api/plugins/today_home/tasks/{id}/interest")
     suspend fun setTodayInterest(
-        @Query("profile") profile: String,
+        profile: String,
+        id: String,
+        request: com.m57.hermescontrol.home.TodayInterest,
+    ): com.m57.hermescontrol.home.TodayPlan = setTodayInterestById(id, profile, request)
+
+    @PUT("api/plugins/today_home/tasks/{id}/interest")
+    suspend fun setTodayInterestById(
         @Path("id") id: String,
+        @Query("profile") profile: String,
         @Body request: com.m57.hermescontrol.home.TodayInterest,
     ): com.m57.hermescontrol.home.TodayPlan
 
@@ -237,10 +271,16 @@ interface HermesApiService {
         @Body request: com.m57.hermescontrol.calendar.CalendarEntryRequest,
     ): com.m57.hermescontrol.calendar.CalendarEntryResponse
 
-    @PUT("api/plugins/hermes_calendar/entries/{id}")
     suspend fun editCalendarEntry(
-        @Query("profile") profile: String,
+        profile: String,
+        id: String,
+        request: com.m57.hermescontrol.calendar.CalendarEntryRequest,
+    ): com.m57.hermescontrol.calendar.CalendarEntryResponse = editCalendarEntryById(id, profile, request)
+
+    @PUT("api/plugins/hermes_calendar/entries/{id}")
+    suspend fun editCalendarEntryById(
         @Path("id") id: String,
+        @Query("profile") profile: String,
         @Body request: com.m57.hermescontrol.calendar.CalendarEntryRequest,
     ): com.m57.hermescontrol.calendar.CalendarEntryResponse
 
@@ -264,17 +304,28 @@ interface HermesApiService {
         @Query("include_archived") includeArchived: Boolean = false,
     ): com.m57.hermescontrol.calendar.WorkplacesResponse
 
-    @POST("api/plugins/hermes_calendar/workplaces")
     suspend fun createCalendarWorkplace(
+        profile: String,
+        request: com.m57.hermescontrol.calendar.WorkplaceRequest,
+    ): com.m57.hermescontrol.calendar.WorkplaceResponse = createCalendarWorkplacePayload(profile, request.wirePayload(OkHttpProvider.json))
+
+    @POST("api/plugins/hermes_calendar/workplaces")
+    suspend fun createCalendarWorkplacePayload(
         @Query("profile") profile: String,
-        @Body request: com.m57.hermescontrol.calendar.WorkplaceRequest,
+        @Body request: kotlinx.serialization.json.JsonObject,
     ): com.m57.hermescontrol.calendar.WorkplaceResponse
 
-    @PUT("api/plugins/hermes_calendar/workplaces/{id}")
     suspend fun updateCalendarWorkplace(
-        @Query("profile") profile: String,
+        profile: String,
+        id: String,
+        request: com.m57.hermescontrol.calendar.WorkplaceRequest,
+    ): com.m57.hermescontrol.calendar.WorkplaceResponse = updateCalendarWorkplaceById(id, profile, request.wirePayload(OkHttpProvider.json))
+
+    @PUT("api/plugins/hermes_calendar/workplaces/{id}")
+    suspend fun updateCalendarWorkplaceById(
         @Path("id") id: String,
-        @Body request: com.m57.hermescontrol.calendar.WorkplaceRequest,
+        @Query("profile") profile: String,
+        @Body request: kotlinx.serialization.json.JsonObject,
     ): com.m57.hermescontrol.calendar.WorkplaceResponse
 
     @DELETE("api/plugins/hermes_calendar/workplaces/{id}")

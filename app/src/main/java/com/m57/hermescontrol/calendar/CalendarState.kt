@@ -701,57 +701,93 @@ internal class HomeCalendarSource(
     private val profile = AppScope.PROFILE
     private val api get() = ApiClient.hermesApi
 
+    var activeMonth by mutableStateOf(YearMonth.from(currentJstDate()))
+        private set
+    private var loadGeneration = 0L
+    /** Server month only; device events are kept per month in [deviceMonthCache]. */
     var month by mutableStateOf<CalendarMonthResponse?>(null)
         private set
     var failure by mutableStateOf<HomeFailure?>(null)
         private set
+    private val deviceMonthCache = mutableStateMapOf<String, List<CalendarEntry>>()
+
+    /**
+     * Entries for [activeMonth]: server entries merged with this device's calendar. Device events
+     * still show while the server month loads or fails, and switching months never mixes months.
+     */
+    val entries: List<CalendarEntry>
+        get() {
+            val key = activeMonth.toApiMonth()
+            val server = month?.takeIf { it.month == key }?.entries.orEmpty()
+            return mergeDeviceCalendarEntries(server, deviceMonthCache[key].orEmpty())
+        }
 
     private fun current(epoch: Long) =
         epoch % 2L == 0L && epoch == AuthManager.connectionEpoch.value && scope == AppScope.connectionKey()
+
+    private suspend fun reloadDevice(month: YearMonth) {
+        val ctx = appContext ?: return
+        val items = withContext(Dispatchers.IO) { DeviceCalendarBridge.queryMonthEvents(ctx, month) }
+        if (scope == AppScope.connectionKey()) deviceMonthCache[month.toApiMonth()] = items
+    }
 
     suspend fun restore() {
         try {
             val payload = repository.dao.provider(scope, HOME_CALENDAR_PROVIDER)?.metadata
             if (!payload.isNullOrBlank() && scope == AppScope.connectionKey()) {
-                month = repository.json.decodeFromString<CalendarMonthResponse>(payload)
+                val cached = repository.json.decodeFromString<CalendarMonthResponse>(payload)
+                if (month == null && cached.month == activeMonth.toApiMonth()) month = cached
             }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
         }
+        reloadDevice(activeMonth)
     }
 
-    suspend fun load(visible: Boolean) {
+    private fun selectMonth(value: YearMonth) {
+        if (activeMonth != value) {
+            activeMonth = value
+            month = null
+            failure = null
+            loadGeneration++
+        }
+    }
+
+    fun shiftMonth(deltaMonths: Long) = selectMonth(activeMonth.plusMonths(deltaMonths))
+
+    fun jumpToToday() = selectMonth(YearMonth.from(currentJstDate()))
+
+    suspend fun load(visible: Boolean) = loadMonth(activeMonth, visible)
+
+    suspend fun loadMonth(month: YearMonth = activeMonth, visible: Boolean = true) {
+        selectMonth(month)
+        val generation = ++loadGeneration
         val epoch = AuthManager.connectionEpoch.value
         if (!current(epoch)) return
         if (!visible) {
             failure = null
             return
         }
+        reloadDevice(month)
+        if (!current(epoch) || generation != loadGeneration) return
         if (!AuthManager.isGatedMode()) {
             failure = HomeFailure.NotGated
             return
         }
         try {
-            val currentMonth = YearMonth.from(currentJstDate())
-            val response = api.calendarMonth(profile, currentMonth.toApiMonth())
-            if (!current(epoch)) return
-            val deviceEvents =
-                appContext?.let { ctx ->
-                    withContext(Dispatchers.IO) { DeviceCalendarBridge.queryMonthEvents(ctx, currentMonth) }
-                }.orEmpty()
-            month =
-                if (deviceEvents.isEmpty()) {
-                    response
-                } else {
-                    response.copy(entries = mergeDeviceCalendarEntries(response.entries, deviceEvents))
-                }
+            val response = api.calendarMonth(profile, month.toApiMonth())
+            if (!current(epoch) || generation != loadGeneration) return
+            this.month = response
             failure = null
-            runCatching {
-                repository.dao.cacheCalendar(scope, repository.json.encodeToString(response))
+            // The shared offline cache holds the current month only (CalendarController restores it).
+            if (month == YearMonth.from(currentJstDate())) {
+                runCatching {
+                    repository.dao.cacheCalendar(scope, repository.json.encodeToString(response))
+                }
             }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
-            if (current(epoch)) failure = homeFailureOf(error)
+            if (current(epoch) && generation == loadGeneration) failure = homeFailureOf(error)
         }
     }
 }

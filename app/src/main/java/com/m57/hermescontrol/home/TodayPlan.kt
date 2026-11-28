@@ -12,6 +12,52 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Serializable
+data class TodayTaskSourceResponse(
+    val task_id: String = "",
+    val source: String = "",
+    val title: String = "",
+    val subject: String = "",
+    val from: String = "",
+    val to: String = "",
+    val date: String = "",
+    val snippet: String = "",
+    val body: String = "",
+    val reason: String = "",
+    val quote: String = "",
+    val url: String = "",
+    val checked_at: String = "",
+)
+
+@Serializable
+data class ManabaCookiePayload(
+    val name: String,
+    val value: String,
+    val domain: String? = null,
+    val path: String = "/",
+    val secure: Boolean = true,
+    val http_only: Boolean = false,
+    val expires: Double = -1.0,
+    val same_site: String = "Lax",
+) {
+    override fun toString() = "ManabaCookiePayload(redacted)"
+}
+
+@Serializable
+data class ManabaSessionRequest(val url: String, val cookies: List<ManabaCookiePayload>)
+
+@Serializable
+data class ManabaSessionResponse(val ok: Boolean, val session_saved: Boolean, val assignment_count: Int = 0)
+
+@Serializable
+data class ManabaStatusResponse(
+    val configured: Boolean,
+    val manaba_url: String,
+    val session_saved: Boolean,
+    val coverage_state: String,
+    val checked_at: String,
+)
+
+@Serializable
 data class TodayTask(
     val id: String,
     val title: String,

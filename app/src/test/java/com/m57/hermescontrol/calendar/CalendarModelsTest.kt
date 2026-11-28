@@ -13,6 +13,61 @@ import java.time.LocalDate
 import java.time.YearMonth
 
 class CalendarModelsTest {
+    @Test
+    fun omittedWorkplaceRulesPreserveHistoryWhileExplicitEmptyListsClearIt() {
+        val json = kotlinx.serialization.json.Json
+        val request = WorkplaceRequest(name = "A", hourlyYen = 1100)
+        assertFalse("wage_rates" in request.wirePayload(json))
+        assertFalse("break_rules" in request.wirePayload(json))
+        val patch = request.copy(breakRules = emptyList()).wirePayload(json)
+        assertFalse("wage_rates" in patch)
+        assertEquals("[]", patch["break_rules"].toString())
+        assertEquals("[]", request.copy(wageRates = emptyList()).wirePayload(json)["wage_rates"].toString())
+    }
+
+    @Test
+    fun shiftUsesDatedRateAndPreservesExplicitZeroOverrides() {
+        val workplace = Workplace(
+            id = "a", name = "A", hourlyYen = 1100, transportYen = 100,
+            wageRates = listOf(
+                WageRateEntry("2026-10-12", 1300, transportYen = 0),
+                WageRateEntry("2026-04", 1250, nightMultiplier = 1.5),
+            ),
+        )
+        assertEquals(1100, workplace.currentEffectiveHourlyYen(LocalDate.parse("2026-03-31")))
+        assertEquals("2026-04-01", workplace.effectiveRateForDate("2026-04-01T22:00").effectiveFrom)
+        assertEquals(1250, workplace.effectiveRateForDate("2026-10-11").hourlyYen)
+        val october = workplace.effectiveRateForDate("2026-10-12")
+        assertEquals(1300, october.hourlyYen)
+        assertEquals(0, october.transportYen)
+        assertEquals(1.25, october.nightMultiplier, 0.001)
+        fun validate(wage: String) = validateCalendarInput(
+            null, "shift", "A", "2026-04-01", "22:00", "2026-04-01", "23:00", "0", wage, workplace,
+        ) as EntryValidation.Valid
+        val inherited = validate("")
+        assertNull(inherited.request.hourlyYen)
+        assertEquals(1975, inherited.estimatedYen)
+        val free = validate("0")
+        assertEquals(0, free.request.hourlyYen)
+        assertEquals(100, free.estimatedYen)
+    }
+
+    @Test
+    fun breakTiersAndOvertimeRespectExactMinutes() {
+        val workplace = Workplace(
+            id = "a", name = "A", hourlyYen = 1200, overtimeThresholdMinutes = 450,
+            defaultBreakMinutes = 15, breakRules = listOf(BreakRule(480, 60), BreakRule(360, 45)),
+        )
+        assertEquals(listOf(0, 45, 60), listOf(240, 390, 540).map(workplace::defaultBreakMinutesForShift))
+        assertEquals(45, workplace.defaultBreakMinutesForShift(360))
+        assertEquals(15, workplace.copy(breakRules = emptyList()).defaultBreakMinutesForShift(240))
+        val start = LocalDate.parse("2026-04-01").atTime(9, 0)
+        val pay = computeShiftPayPreview(start, start.plusMinutes(481), 30, null, workplace)
+        assertEquals(1, pay.overtimeMinutes)
+        assertEquals(5, pay.overtimeBonusYen)
+        assertEquals("7時間30分（450分）", formatOvertimeThresholdJa(450))
+    }
+
     private val nightShift =
         CalendarEntry(
             id = "check-night",

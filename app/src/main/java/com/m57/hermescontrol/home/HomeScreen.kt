@@ -158,7 +158,10 @@ fun HomeScreen() {
     val retry: () -> Unit = { manualToken++ }
     val connectionSettings: () -> Unit = { NavigationController.navigateTo(SettingsConnection) }
     val openCalendar: () -> Unit = {
-        NavigationController.navigateTo(com.m57.hermescontrol.calendar.CalendarScreenKey)
+        NavigationController.navigateTo(com.m57.hermescontrol.calendar.CalendarScreenKey())
+    }
+    val openCalendarDate: (java.time.LocalDate?) -> Unit = { date ->
+        NavigationController.navigateTo(com.m57.hermescontrol.calendar.CalendarScreenKey(date?.toString()))
     }
     val openPayroll: () -> Unit = {
         NavigationController.navigateTo(com.m57.hermescontrol.calendar.PayrollScreenKey)
@@ -174,8 +177,11 @@ fun HomeScreen() {
         showRefreshAction = false,
         actions = {
             HomeUpdateAction(updateCandidate?.versionName, updater::openUpdateDialog)
-            IconButton(onClick = openCalendar, modifier = Modifier.testTag("home_open_calendar")) {
-                Icon(Icons.Outlined.CalendarMonth, contentDescription = "カレンダー")
+            // With the calendar body on Home, its header opens the screen; keep a route when hidden.
+            if (!calendarVisible) {
+                IconButton(onClick = openCalendar, modifier = Modifier.testTag("home_open_calendar")) {
+                    Icon(Icons.Outlined.CalendarMonth, contentDescription = "カレンダー")
+                }
             }
             IconButton(onClick = { showSettingsSheet = true }, modifier = Modifier.testTag("home_settings")) {
                 Icon(Icons.Outlined.Tune, contentDescription = "ホームの設定")
@@ -226,14 +232,9 @@ fun HomeScreen() {
                 com.m57.hermescontrol.calendar.TodayHubHomeBlock(
                     hubSource = todayHub,
                     todayPlan = today,
-                    calendarMonth = calendar.month,
-                    calendarFailure = calendar.failure,
-                    calendarVisible = calendarVisible,
                     now = now,
                     blockedByAuth = todayBlocked,
                     offline = linkState == LinkState.OFFLINE,
-                    onOpenCalendar = openCalendar,
-                    onOpenPayroll = openPayroll,
                     onConfigureToday = { showSettingsSheet = true },
                     onTodayPlanMutated = syncAfterTodayChange,
                     todayPlanFallback = {
@@ -252,7 +253,21 @@ fun HomeScreen() {
                     },
                 )
             },
-            calendar = null,
+            // The month calendar body sits above 今日やること; it is the schedule view on Home.
+            calendar =
+                if (calendarVisible) {
+                    { first ->
+                        com.m57.hermescontrol.calendar.HomeMonthCalendar(
+                            source = calendar,
+                            visible = calendarVisible,
+                            onOpenDate = openCalendarDate,
+                            onOpenPayroll = openPayroll,
+                            first = first,
+                        )
+                    }
+                } else {
+                    null
+                },
             threadTitles = career.threadTitles,
         )
     }
@@ -448,11 +463,11 @@ internal fun HomeFeedContent(
                 HomeDecisionRow(decision, now, ready = linkState == LinkState.CONNECTED)
             }
         }
+        if (calendar != null) {
+            item(key = "home_calendar") { calendar(notice == null && decisionFocus == null && careerFocus == null) }
+        }
         if (today != null) {
             item(key = "today_plan") { today(decisionFocus != null || careerFocus != null, timeline) }
-        }
-        if (calendar != null) {
-            item(key = "home_calendar") { calendar(today == null) }
         }
         if (hasActions) {
             item(key = "actions_heading") { HomeSectionHeader("対応が必要", first = today == null && calendar == null) }

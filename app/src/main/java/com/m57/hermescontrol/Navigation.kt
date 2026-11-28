@@ -159,7 +159,7 @@ private fun appEntryProvider(
     }
     entry<com.m57.hermescontrol.calendar.CalendarScreenKey> {
         com.m57.hermescontrol.calendar
-            .CalendarScreen()
+            .CalendarScreen(initialDate = it.initialDate)
     }
     entry<com.m57.hermescontrol.calendar.PayrollScreenKey> {
         com.m57.hermescontrol.calendar
@@ -181,6 +181,10 @@ private fun appEntryProvider(
     entry<com.m57.hermescontrol.career.CareerCompanyKey> {
         com.m57.hermescontrol.career
             .CareerScreen(it.companyId, initialTab = it.tab.ordinal, initialEntityId = it.entityId)
+    }
+    entry<com.m57.hermescontrol.home.ManabaLoginKey> {
+        com.m57.hermescontrol.home
+            .ManabaLoginScreen(it)
     }
     entry<com.m57.hermescontrol.career.CareerMyPageBrowserKey> {
         com.m57.hermescontrol.career
@@ -820,7 +824,8 @@ fun MainNavigation(sessionId: String? = null) {
                 // Chat owns IME padding. Do not reserve another tab-bar row above the keyboard.
                 bottomBar = {
                     if (!imeVisible && !managementScope &&
-                        currentScreen !is com.m57.hermescontrol.career.CareerMyPageBrowserKey
+                        currentScreen !is com.m57.hermescontrol.career.CareerMyPageBrowserKey &&
+                        currentScreen !is com.m57.hermescontrol.home.ManabaLoginKey
                     ) {
                         shell?.let {
                             ShellBottomBar(
