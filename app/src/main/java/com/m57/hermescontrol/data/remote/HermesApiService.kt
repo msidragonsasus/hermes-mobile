@@ -426,6 +426,11 @@ interface HermesApiService {
         @Body request: com.m57.hermescontrol.pcpower.PcPowerSleepRequest,
     ): com.m57.hermescontrol.pcpower.PcPowerActionResponse
 
+    @POST("api/plugins/pc-power/display-off")
+    suspend fun pcPowerDisplayOff(
+        @Body request: com.m57.hermescontrol.pcpower.PcPowerDisplayOffRequest,
+    ): com.m57.hermescontrol.pcpower.PcPowerActionResponse
+
     @GET("api/plugins/career/coach/threads")
     suspend fun careerThreads(
         @Query("profile") profile: String,

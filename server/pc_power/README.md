@@ -4,6 +4,7 @@ Hermes Mobileの「PC電源」画面から、固定した自宅PCへ次の処理
 
 - 起動: 自宅LAN上の `hermes-node` が固定MACへMagic Packetを3回送る。
 - スリープ: Dashboardが固定URLのWindows受信処理へ、秘密値付きの固定操作を1回送る。
+- モニター消灯 (`POST /display-off`): PCを起動したままWindows受信処理経由で物理モニターだけを消灯する。
 - 状態: `hermes-node` から固定IPv4へpingし、起動中／到達不能／確認不能を区別する。
 
 LLM・Agent・任意コマンド実行は経路に含めない。Mobileは既存Dashboardのcookie認証を利用し、MAC、LANアドレス、受信秘密値を保持しない。スリープの通信結果が不明なときは自動再送しない。

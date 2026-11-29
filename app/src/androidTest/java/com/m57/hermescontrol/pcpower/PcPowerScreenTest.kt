@@ -24,7 +24,15 @@ class PcPowerScreenTest {
     private val awake =
         PcPowerUiState(
             loading = false,
-            status = PcPowerStatus(1, "desktop-ryzen7", "awake", wake_available = true, sleep_available = true),
+            status =
+                PcPowerStatus(
+                    1,
+                    "desktop-ryzen7",
+                    "awake",
+                    wake_available = true,
+                    sleep_available = true,
+                    display_off_available = true,
+                ),
         )
 
     @Test
@@ -113,6 +121,19 @@ class PcPowerScreenTest {
     }
 
     @Test
+    fun displayOffTriggersDirectlyWhenAvailableAndShowsUpdateHintWhenUnavailable() {
+        var calls = 0
+        compose.setContent { MaterialTheme { PcPowerScaffold(awake, {}, {}, {}, { calls++ }) } }
+        compose.onNodeWithTag("pc_power_display_off").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(1, calls) }
+
+        val withoutDisplayOff = awake.copy(status = awake.status?.copy(display_off_available = false))
+        compose.setContent { MaterialTheme { PcPowerContent(withoutDisplayOff, {}, {}, {}, {}) } }
+        compose.onNodeWithTag("pc_power_display_off").assertIsNotEnabled()
+        compose.onNodeWithTag("pc_power_display_off_unavailable").assertIsDisplayed()
+    }
+
+    @Test
     fun refreshEffectReadsOnResumeAndStopsAfterDisposal() {
         val owner = TestLifecycleOwner()
         var statusCalls = 0
@@ -126,6 +147,9 @@ class PcPowerScreenTest {
                 override suspend fun wake(): PcPowerActionResponse = error("No power action is allowed in this test")
 
                 override suspend fun sleep(operationId: String): PcPowerActionResponse =
+                    error("No power action is allowed in this test")
+
+                override suspend fun displayOff(operationId: String): PcPowerActionResponse =
                     error("No power action is allowed in this test")
             }
         val model = PcPowerViewModel(repository)

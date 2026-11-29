@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.DesktopAccessDisabled
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -70,7 +72,7 @@ fun PcPowerScreen() {
             )
         PcPowerRefreshEffect(model)
         val state by model.state.collectAsState()
-        PcPowerScaffold(state, model::refresh, model::wake, model::sleep)
+        PcPowerScaffold(state, model::refresh, model::wake, model::sleep, model::displayOff)
     }
 }
 
@@ -95,6 +97,7 @@ internal fun PcPowerScaffold(
     onRefresh: () -> Unit,
     onWake: () -> Unit,
     onSleep: () -> Unit,
+    onDisplayOff: () -> Unit = {},
 ) {
     var confirmingSleep by rememberSaveable { mutableStateOf(false) }
     HermesScaffold(
@@ -109,7 +112,7 @@ internal fun PcPowerScaffold(
             ) { Icon(Icons.Default.Refresh, contentDescription = "状態を更新") }
         },
     ) {
-        PcPowerContent(state, onRefresh, onWake, { confirmingSleep = true })
+        PcPowerContent(state, onRefresh, onWake, { confirmingSleep = true }, onDisplayOff)
     }
     if (confirmingSleep) {
         AlertDialog(
@@ -139,6 +142,7 @@ internal fun PcPowerContent(
     onRefresh: () -> Unit,
     onWake: () -> Unit,
     onRequestSleep: () -> Unit,
+    onDisplayOff: () -> Unit = {},
 ) {
     val spacing = LocalSpacing.current
     val statusColors = LocalHermesStatusColors.current
@@ -201,10 +205,10 @@ internal fun PcPowerContent(
 
         Spacer(Modifier.height(spacing.xl))
 
-        // One loud action (wake); sleep is a quiet text button behind a confirmation.
-        Row(
+        // One loud action (wake); sleep and monitor-off are quiet text buttons.
+        FlowRow(
             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
             PrimaryPillButton(
                 onClick = onWake,
@@ -214,6 +218,20 @@ internal fun PcPowerContent(
                 Icon(Icons.Default.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(spacing.sm))
                 Text("起動する")
+            }
+            TextButton(
+                onClick = onDisplayOff,
+                enabled = state.canDisplayOff,
+                modifier = Modifier.testTag("pc_power_display_off"),
+                shapes = ButtonDefaults.shapes(),
+            ) {
+                Icon(
+                    Icons.Default.DesktopAccessDisabled,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(spacing.sm))
+                Text("モニターを消す")
             }
             TextButton(
                 onClick = onRequestSleep,
@@ -240,6 +258,13 @@ internal fun PcPowerContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = spacing.sm).testTag("pc_power_sleep_unavailable"),
             )
+        } else if (!state.canDisplayOff) {
+            Text(
+                "モニター消灯を使うには、サーバーとPC受信処理の更新が必要です。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = spacing.sm).testTag("pc_power_display_off_unavailable"),
+            )
         }
 
         // At most one notice: the most important error, else the latest note.
@@ -248,7 +273,17 @@ internal fun PcPowerContent(
                 when (state.status?.sleep_error) {
                     "shutdown_privilege_missing" -> "対象PCのスリープ実行権限がありません。受信処理を修復してください。"
                     "sleep_failed" -> "対象PCでスリープの実行に失敗しました。受信処理の診断記録を確認してください。"
-                    else -> null
+                    else -> {
+                        when (state.status?.display_off_error) {
+                            "display_privilege_missing" ->
+                                "対象PCのモニター消灯権限がありません。受信処理を更新してください。"
+
+                            "display_off_failed" ->
+                                "対象PCでモニター消灯の実行に失敗しました。"
+
+                            else -> null
+                        }
+                    }
                 }
             } else {
                 null

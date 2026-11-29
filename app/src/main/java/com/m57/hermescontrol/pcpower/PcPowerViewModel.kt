@@ -34,6 +34,11 @@ data class PcPowerUiState(
             !busy && !loading && !checkingTransition && !statusStale &&
                 status?.power_state == "awake" && status.sleep_available
 
+    val canDisplayOff: Boolean
+        get() =
+            !busy && !loading && !checkingTransition && !statusStale &&
+                status?.power_state == "awake" && status.display_off_available
+
     val canRefresh: Boolean
         get() = !busy && !loading && !checkingTransition
 }
@@ -69,6 +74,8 @@ class PcPowerViewModel(
     fun wake() = execute(PowerAction.WAKE)
 
     fun sleep() = execute(PowerAction.SLEEP)
+
+    fun displayOff() = execute(PowerAction.DISPLAY_OFF)
 
     private fun startRefresh(action: PowerAction? = null) {
         val generation = ++refreshGeneration
@@ -128,6 +135,7 @@ class PcPowerViewModel(
         if (!screenResumed) return
         if (action == PowerAction.WAKE && !state.value.canWake) return
         if (action == PowerAction.SLEEP && !state.value.canSleep) return
+        if (action == PowerAction.DISPLAY_OFF && !state.value.canDisplayOff) return
         // Reserve synchronously: repeated taps cannot queue another power request.
         mutableState.update {
             it.copy(busy = true, statusStale = true, error = null, message = null, refreshNote = null)
@@ -137,6 +145,7 @@ class PcPowerViewModel(
                 when (action) {
                     PowerAction.WAKE -> repository.wake()
                     PowerAction.SLEEP -> repository.sleep(UUID.randomUUID().toString())
+                    PowerAction.DISPLAY_OFF -> repository.displayOff(UUID.randomUUID().toString())
                 }
                 mutableState.update {
                     it.copy(
@@ -144,6 +153,7 @@ class PcPowerViewModel(
                             when (action) {
                                 PowerAction.WAKE -> "起動信号を送信しました。PCの状態を自動で確認します。"
                                 PowerAction.SLEEP -> "対象PCがスリープ要求を受理しました。PCの状態を自動で確認します。"
+                                PowerAction.DISPLAY_OFF -> "PCのモニターを消灯しました。"
                             },
                     )
                 }
@@ -154,15 +164,16 @@ class PcPowerViewModel(
                 mutableState.update { it.copy(busy = false) }
             }
             // A failed response may still have caused an effect. Only read status; never resend the action.
-            if (screenResumed) startRefresh(action)
+            if (screenResumed) startRefresh(action.takeIf { it.expectedState != null })
         }
     }
 
     private enum class PowerAction(
-        val expectedState: String,
+        val expectedState: String?,
     ) {
         WAKE("awake"),
         SLEEP("asleep_or_unreachable"),
+        DISPLAY_OFF(null),
     }
 
     private companion object {

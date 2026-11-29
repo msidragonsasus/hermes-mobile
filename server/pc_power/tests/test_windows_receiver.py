@@ -16,7 +16,7 @@ import uuid
 
 @unittest.skipUnless(os.name == "nt", "Windows receiver integration")
 class WindowsReceiverTests(unittest.TestCase):
-    def start_receiver(self, privilege_error=0):
+    def start_receiver(self, privilege_error=0, display_off_privilege_error=0, display_off_result=0):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -26,10 +26,15 @@ class WindowsReceiverTests(unittest.TestCase):
         # The temporary receiver has no P/Invoke declarations whatsoever.
         fake = """Add-Type @'
 public static class HermesPowerState {
-    public static int EnableShutdownPrivilege() { return PRIVILEGE; }
+    public static int EnableShutdownPrivilege() { return __SHUTDOWN_PRIVILEGE__; }
     public static bool SetSuspendState(bool a, bool b, bool c) { return false; }
+    public static int CheckDisplayOffCapability() { return __DISPLAY_PRIVILEGE__; }
+    public static int TurnOffDisplay(string scriptPath) { return __DISPLAY_RESULT__; }
+    public static int TurnOffDisplayInCurrentSession() { return __DISPLAY_RESULT__; }
 }
-'@""".replace("PRIVILEGE", str(privilege_error))
+'@""".replace("__SHUTDOWN_PRIVILEGE__", str(privilege_error)).replace(
+            "__DISPLAY_PRIVILEGE__", str(display_off_privilege_error)
+        ).replace("__DISPLAY_RESULT__", str(display_off_result))
         safe_source = source[:start] + fake + source[end:]
         self.assertNotIn("DllImport", safe_source)
         script = root / "receiver.ps1"
@@ -102,6 +107,44 @@ public static class HermesPowerState {
         self.assertEqual("shutdown_privilege_missing", health["error"])
         self.assertEqual(503, self.request("POST", "/sleep", {"operation_id": str(uuid.uuid4())})[0])
         self.assertFalse(self.operations.exists())
+
+    def test_display_off_success_idempotency_and_failure_persistence(self):
+        self.start_receiver(display_off_result=0)
+        operation = str(uuid.uuid4())
+        health = self.request("GET", "/health")[1]
+        self.assertTrue(health["display_off_ready"])
+        self.assertIsNone(health["display_off_error"])
+        status, body = self.request("POST", "/display-off", {"operation_id": operation})
+        self.assertEqual(200, status)
+        self.assertTrue(body["accepted"])
+        self.assertEqual(operation, body["operation_id"])
+        dup_status, dup_body = self.request("POST", "/display-off", {"operation_id": operation})
+        self.assertEqual(200, dup_status)
+        self.assertTrue(dup_body["duplicate"])
+        self.assertEqual("completed", self.request("GET", "/health")[1]["last_display_off"]["state"])
+
+    def test_display_off_failure_no_session_and_missing_privilege(self):
+        self.start_receiver(display_off_result=5)
+        operation = str(uuid.uuid4())
+        self.assertEqual(500, self.request("POST", "/display-off", {"operation_id": operation})[0])
+        self.assertEqual("failed", self.request("GET", "/health")[1]["last_display_off"]["state"])
+        self.assertEqual(409, self.request("POST", "/display-off", {"operation_id": operation})[0])
+        self.process.terminate()
+        self.process.wait(timeout=5)
+        self.launch()
+        self.assertEqual("failed", self.request("GET", "/health")[1]["last_display_off"]["state"])
+        self.assertEqual(409, self.request("POST", "/display-off", {"operation_id": operation})[0])
+
+        self.start_receiver(display_off_result=-2)
+        status, body = self.request("POST", "/display-off", {"operation_id": str(uuid.uuid4())})
+        self.assertEqual(409, status)
+        self.assertEqual("display_off_no_session", body["error"])
+
+        self.start_receiver(display_off_privilege_error=1300)
+        health = self.request("GET", "/health")[1]
+        self.assertFalse(health["display_off_ready"])
+        self.assertEqual("display_privilege_missing", health["display_off_error"])
+        self.assertEqual(503, self.request("POST", "/display-off", {"operation_id": str(uuid.uuid4())})[0])
 
 
 if __name__ == "__main__":

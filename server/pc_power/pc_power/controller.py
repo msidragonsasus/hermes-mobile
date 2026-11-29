@@ -58,13 +58,16 @@ class PowerController:
             raise PowerActionError("wake_send_failed", "Magic Packetを送信できませんでした。") from error
         return "wake_requested"
 
+    def _receiver_url(self, path):
+        parsed = urlsplit(self.config.sleep_url)
+        return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+
     def receiver_health(self):
         try:
             token = self.config.read_sleep_token()
         except ConfigurationError:
             return {"ready": False}
-        parsed = urlsplit(self.config.sleep_url)
-        health_url = urlunsplit((parsed.scheme, parsed.netloc, "/health", "", ""))
+        health_url = self._receiver_url("/health")
         request = Request(health_url, method="GET", headers={"Authorization": "Bearer " + token})
         try:
             with urlopen(request, timeout=min(self.config.status_timeout_seconds, 1.5)) as response:
@@ -77,6 +80,57 @@ class PowerController:
 
     def receiver_ready(self):
         return self.receiver_health().get("ready") is True
+
+    def display_off(self, operation_id):
+        token = self.config.read_sleep_token()
+        body = json.dumps({"operation_id": operation_id}, separators=(",", ":")).encode("utf-8")
+        request = Request(
+            self._receiver_url("/display-off"),
+            data=body,
+            method="POST",
+            headers={
+                "Authorization": "Bearer " + token,
+                "Content-Type": "application/json",
+                "Content-Length": str(len(body)),
+            },
+        )
+        try:
+            with urlopen(request, timeout=max(self.config.sleep_timeout_seconds, 10.0)) as response:
+                if response.status not in (200, 202):
+                    raise PowerActionError("display_off_rejected", "対象PCがモニター消灯要求を実行できませんでした。")
+                payload = json.loads(response.read(4096))
+        except HTTPError as error:
+            if error.code == 404:
+                raise PowerActionError(
+                    "display_off_unsupported",
+                    "対象PCの受信処理がモニター消灯に対応していません。",
+                ) from None
+            error_code = None
+            try:
+                detail = json.loads(error.read(4096))
+                if isinstance(detail, dict):
+                    error_code = detail.get("error")
+            except (OSError, ValueError, TypeError):
+                error_code = None
+            if error.code == 409 and error_code == "display_off_no_session":
+                raise PowerActionError(
+                    "display_off_no_session",
+                    "対象PCにアクティブな画面セッションがありません。",
+                ) from None
+            if error.code == 503 and error_code == "display_privilege_missing":
+                raise PowerActionError(
+                    "display_privilege_missing",
+                    "対象PCのモニター消灯権限がありません。",
+                ) from None
+            raise PowerActionError("display_off_rejected", "対象PCがモニター消灯要求を実行できませんでした。") from None
+        except (URLError, OSError, TimeoutError, json.JSONDecodeError):
+            raise PowerActionError(
+                "display_off_result_unknown",
+                "対象PCへ要求を送れましたが、結果を確認できません。",
+            ) from None
+        if payload.get("accepted") is not True or payload.get("operation_id") != operation_id:
+            raise PowerActionError("display_off_result_unknown", "対象PCから正しいモニター消灯確認を取得できません。")
+        return "display_off_completed"
 
     def sleep(self, operation_id):
         token = self.config.read_sleep_token()

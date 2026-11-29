@@ -13,6 +13,8 @@ interface PcPowerRepository {
     suspend fun wake(): PcPowerActionResponse
 
     suspend fun sleep(operationId: String): PcPowerActionResponse
+
+    suspend fun displayOff(operationId: String): PcPowerActionResponse
 }
 
 class DashboardPcPowerRepository(
@@ -47,6 +49,16 @@ class DashboardPcPowerRepository(
             checkScope()
             check(it.api_version == 1 && it.operation_id == operationId) {
                 "スリープ要求の受理結果を照合できません。PCの状態を確認してください。"
+            }
+        }
+    }
+
+    override suspend fun displayOff(operationId: String): PcPowerActionResponse {
+        checkScope()
+        return api.pcPowerDisplayOff(PcPowerDisplayOffRequest(operationId)).also {
+            checkScope()
+            check(it.api_version == 1 && it.operation_id == operationId) {
+                "モニター消灯の実行結果を照合できません。PCの画面を確認してください。"
             }
         }
     }
@@ -94,6 +106,26 @@ fun pcPowerError(error: Throwable): String =
 
                 "sleep_result_unknown" -> {
                     "スリープ要求の受理結果を確認できません。PCの状態を確認してから再操作してください。"
+                }
+
+                "display_off_unsupported" -> {
+                    "対象PCまたはサーバーがモニター消灯に対応していません。"
+                }
+
+                "display_off_no_session" -> {
+                    "対象PCにアクティブな画面セッションが見つかりません。"
+                }
+
+                "display_privilege_missing" -> {
+                    "対象PCのモニター消灯権限がありません。受信処理を更新してください。"
+                }
+
+                "display_off_rejected" -> {
+                    "対象PCでモニター消灯を実行できませんでした。"
+                }
+
+                "display_off_result_unknown" -> {
+                    "モニター消灯の結果を確認できません。PCの画面を確認してください。"
                 }
 
                 else -> {

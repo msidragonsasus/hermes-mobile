@@ -10,6 +10,8 @@ data class PcPowerStatus(
     val wake_available: Boolean,
     val sleep_available: Boolean,
     val sleep_error: String? = null,
+    val display_off_available: Boolean = false,
+    val display_off_error: String? = null,
 )
 
 @Serializable
@@ -24,4 +26,9 @@ data class PcPowerActionResponse(
 data class PcPowerSleepRequest(
     val operation_id: String,
     val confirm: Boolean,
+)
+
+@Serializable
+data class PcPowerDisplayOffRequest(
+    val operation_id: String,
 )

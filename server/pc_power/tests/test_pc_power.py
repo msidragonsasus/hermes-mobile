@@ -1,9 +1,11 @@
+import io
 import json
 import socket
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.error import HTTPError
 
 from pc_power.config import ConfigurationError, PowerConfig
 from pc_power.controller import PowerActionError, PowerController, magic_packet
@@ -124,6 +126,46 @@ class PowerControllerTests(unittest.TestCase):
             with mock.patch("pc_power.controller.urlopen", return_value=response) as request:
                 self.assertEqual("failed", controller.receiver_health()["last_operation"]["state"])
                 self.assertLessEqual(request.call_args.kwargs["timeout"], 1.5)
+
+    def test_display_off_validates_receipt_and_maps_http_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            token = Path(directory) / "token"
+            token.write_text("d" * 48, encoding="utf-8")
+            controller = PowerController(self.config(token))
+            response = mock.MagicMock()
+            response.status = 200
+            response.read.return_value = json.dumps({"accepted": True, "operation_id": "op"}).encode()
+            response.__enter__.return_value = response
+            with mock.patch("pc_power.controller.urlopen", return_value=response) as request:
+                self.assertEqual("display_off_completed", controller.display_off("op"))
+                sent = request.call_args.args[0]
+                self.assertEqual("http://100.92.109.109:9120/display-off", sent.full_url)
+                self.assertEqual("Bearer " + "d" * 48, sent.headers["Authorization"])
+
+            response.read.return_value = json.dumps({"accepted": True, "operation_id": "other"}).encode()
+            with mock.patch("pc_power.controller.urlopen", return_value=response):
+                with self.assertRaises(PowerActionError) as mismatch:
+                    controller.display_off("op")
+            self.assertEqual("display_off_result_unknown", mismatch.exception.code)
+
+            for status_code, body, expected_code in (
+                (404, b'{"error":"not_found"}', "display_off_unsupported"),
+                (409, b'{"error":"display_off_no_session"}', "display_off_no_session"),
+                (503, b'{"error":"display_privilege_missing"}', "display_privilege_missing"),
+                (500, b'{"error":"display_off_failed"}', "display_off_rejected"),
+            ):
+                with self.subTest(status_code=status_code):
+                    http_err = HTTPError(
+                        "http://100.92.109.109:9120/display-off",
+                        status_code,
+                        "err",
+                        hdrs=None,
+                        fp=io.BytesIO(body),
+                    )
+                    with mock.patch("pc_power.controller.urlopen", side_effect=http_err):
+                        with self.assertRaises(PowerActionError) as error:
+                            controller.display_off("op")
+                    self.assertEqual(expected_code, error.exception.code)
 
 
 if __name__ == "__main__":

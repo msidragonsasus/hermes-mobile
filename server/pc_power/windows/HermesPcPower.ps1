@@ -1,12 +1,264 @@
+[CmdletBinding(DefaultParameterSetName = 'Server')]
 param(
-    [Parameter(Mandatory = $true)][string]$ListenAddress,
-    [Parameter(Mandatory = $true)][string]$AllowedClient,
-    [Parameter(Mandatory = $true)][string]$TokenFile,
-    [Parameter(Mandatory = $true)][string]$OperationFile,
-    [ValidateRange(1, 65535)][int]$Port = 9120
+    [Parameter(ParameterSetName = 'Server', Mandatory = $true)][string]$ListenAddress,
+    [Parameter(ParameterSetName = 'Server', Mandatory = $true)][string]$AllowedClient,
+    [Parameter(ParameterSetName = 'Server', Mandatory = $true)][string]$TokenFile,
+    [Parameter(ParameterSetName = 'Server', Mandatory = $true)][string]$OperationFile,
+    [Parameter(ParameterSetName = 'Server')][ValidateRange(1, 65535)][int]$Port = 9120,
+    [Parameter(ParameterSetName = 'DisplayOff', Mandatory = $true)][switch]$DisplayOffOnly
 )
 
 $ErrorActionPreference = 'Stop'
+
+Add-Type @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public static class HermesPowerState {
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct TokenPrivileges {
+        public uint Count;
+        public long Luid;
+        public uint Attributes;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct STARTUPINFOW {
+        public int cb;
+        public string lpReserved;
+        public string lpDesktop;
+        public string lpTitle;
+        public int dwX;
+        public int dwY;
+        public int dwXSize;
+        public int dwYSize;
+        public int dwXCountChars;
+        public int dwYCountChars;
+        public int dwFillAttribute;
+        public int dwFlags;
+        public short wShowWindow;
+        public short cbReserved2;
+        public IntPtr lpReserved2;
+        public IntPtr hStdInput;
+        public IntPtr hStdOutput;
+        public IntPtr hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_INFORMATION {
+        public IntPtr hProcess;
+        public IntPtr hThread;
+        public uint dwProcessId;
+        public uint dwThreadId;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentProcessId();
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ProcessIdToSessionId(uint processId, out uint sessionId);
+    [DllImport("kernel32.dll")]
+    private static extern uint WTSGetActiveConsoleSessionId();
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool LookupPrivilegeValue(string system, string name, out long luid);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref TokenPrivileges privileges,
+        uint length, IntPtr previous, IntPtr required);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool DuplicateTokenEx(IntPtr existingToken, uint desiredAccess, IntPtr tokenAttributes,
+        int impersonationLevel, int tokenType, out IntPtr newToken);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool SetTokenInformation(IntPtr tokenHandle, int tokenInformationClass,
+        ref uint tokenInformation, int tokenInformationLength);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateProcessAsUserW(IntPtr token, string applicationName, StringBuilder commandLine,
+        IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint creationFlags,
+        IntPtr environment, string currentDirectory, ref STARTUPINFOW startupInfo,
+        out PROCESS_INFORMATION processInformation);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool SetSuspendState([MarshalAs(UnmanagedType.U1)] bool hibernate,
+        [MarshalAs(UnmanagedType.U1)] bool forceCritical, [MarshalAs(UnmanagedType.U1)] bool disableWakeEvent);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint desiredAccess);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetThreadDesktop(IntPtr desktop);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateWindowExW(uint exStyle, string className, string windowName, uint style,
+        int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyWindow(IntPtr hwnd);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam,
+        uint flags, uint timeout, out UIntPtr result);
+
+    private static int EnablePrivilege(string name) {
+        IntPtr token;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x20 | 0x8, out token)) return Marshal.GetLastWin32Error();
+        try {
+            long luid;
+            if (!LookupPrivilegeValue(null, name, out luid)) return Marshal.GetLastWin32Error();
+            var privileges = new TokenPrivileges { Count = 1, Luid = luid, Attributes = 2 };
+            if (!AdjustTokenPrivileges(token, false, ref privileges, 0, IntPtr.Zero, IntPtr.Zero))
+                return Marshal.GetLastWin32Error();
+            return Marshal.GetLastWin32Error(); // Includes ERROR_NOT_ALL_ASSIGNED despite a nonzero return.
+        } finally { CloseHandle(token); }
+    }
+
+    public static int EnableShutdownPrivilege() {
+        return EnablePrivilege("SeShutdownPrivilege");
+    }
+
+    public static int CheckDisplayOffCapability() {
+        uint sessionId;
+        if (!ProcessIdToSessionId(GetCurrentProcessId(), out sessionId)) {
+            return Marshal.GetLastWin32Error();
+        }
+        if (sessionId != 0) {
+            return 0;
+        }
+        string[] privileges = new string[] {
+            "SeTcbPrivilege",
+            "SeAssignPrimaryTokenPrivilege",
+            "SeIncreaseQuotaPrivilege"
+        };
+        for (int i = 0; i < privileges.Length; i++) {
+            int err = EnablePrivilege(privileges[i]);
+            if (err != 0) return err;
+        }
+        return 0;
+    }
+
+    public static int TurnOffDisplayInCurrentSession() {
+        IntPtr desk = OpenInputDesktop(0, false, 0x0083);
+        try {
+            if (desk != IntPtr.Zero) {
+                SetThreadDesktop(desk);
+            }
+            IntPtr hwnd = CreateWindowExW(
+                0, "STATIC", "", 0, 0, 0, 0, 0,
+                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero
+            );
+            if (hwnd == IntPtr.Zero) {
+                int err = Marshal.GetLastWin32Error();
+                return err != 0 ? err : 1;
+            }
+            try {
+                UIntPtr result;
+                IntPtr sent = SendMessageTimeoutW(
+                    hwnd, 0x0112, (UIntPtr)0xF170, (IntPtr)2, 0x0002, 3000, out result
+                );
+                if (sent == IntPtr.Zero) {
+                    int err = Marshal.GetLastWin32Error();
+                    return err != 0 ? err : 1;
+                }
+                Thread.Sleep(250);
+                return 0;
+            } finally {
+                DestroyWindow(hwnd);
+            }
+        } finally {
+            if (desk != IntPtr.Zero) {
+                CloseDesktop(desk);
+            }
+        }
+    }
+
+    public static int TurnOffDisplay(string scriptPath) {
+        if (string.IsNullOrEmpty(scriptPath)) return 87;
+        uint activeSession = WTSGetActiveConsoleSessionId();
+        if (activeSession == 0xFFFFFFFF) return -2;
+        uint currentSession;
+        if (ProcessIdToSessionId(GetCurrentProcessId(), out currentSession) && currentSession == activeSession) {
+            return TurnOffDisplayInCurrentSession();
+        }
+        int capErr = CheckDisplayOffCapability();
+        if (capErr != 0) return capErr;
+
+        IntPtr currentToken = IntPtr.Zero;
+        IntPtr dupToken = IntPtr.Zero;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x02000000, out currentToken)) {
+            int err = Marshal.GetLastWin32Error();
+            return err != 0 ? err : 1;
+        }
+        try {
+            if (!DuplicateTokenEx(currentToken, 0x02000000, IntPtr.Zero, 2, 1, out dupToken)) {
+                int err = Marshal.GetLastWin32Error();
+                return err != 0 ? err : 1;
+            }
+            if (!SetTokenInformation(dupToken, 12, ref activeSession, 4)) {
+                int err = Marshal.GetLastWin32Error();
+                return err != 0 ? err : 1;
+            }
+            string psExe = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.System),
+                @"WindowsPowerShell\v1.0\powershell.exe"
+            );
+            StringBuilder cmd = new StringBuilder();
+            cmd.Append('"').Append(psExe).Append('"');
+            cmd.Append(" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"");
+            cmd.Append(scriptPath).Append("\" -DisplayOffOnly");
+
+            STARTUPINFOW si = new STARTUPINFOW();
+            si.cb = Marshal.SizeOf(typeof(STARTUPINFOW));
+            si.lpDesktop = @"winsta0\default";
+            si.dwFlags = 0x1;
+            si.wShowWindow = 0;
+
+            PROCESS_INFORMATION pi;
+            if (!CreateProcessAsUserW(
+                dupToken, psExe, cmd, IntPtr.Zero, IntPtr.Zero, false,
+                0x08000000, IntPtr.Zero, null, ref si, out pi
+            )) {
+                int err = Marshal.GetLastWin32Error();
+                return err != 0 ? err : 1;
+            }
+            try {
+                uint wait = WaitForSingleObject(pi.hProcess, 8000);
+                if (wait != 0) {
+                    TerminateProcess(pi.hProcess, 1);
+                    return 1460;
+                }
+                uint exitCode;
+                if (!GetExitCodeProcess(pi.hProcess, out exitCode)) {
+                    int err = Marshal.GetLastWin32Error();
+                    return err != 0 ? err : 1;
+                }
+                return (int)exitCode;
+            } finally {
+                if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+                if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+            }
+        } finally {
+            if (dupToken != IntPtr.Zero) CloseHandle(dupToken);
+            if (currentToken != IntPtr.Zero) CloseHandle(currentToken);
+        }
+    }
+}
+'@
+
+if ($DisplayOffOnly) {
+    exit ([HermesPowerState]::TurnOffDisplayInCurrentSession())
+}
 
 if (-not [System.Net.IPAddress]::TryParse($ListenAddress, [ref]([System.Net.IPAddress]$null))) {
     throw 'ListenAddress must be an IP address.'
@@ -26,47 +278,8 @@ if (Test-Path -LiteralPath $OperationFile) {
     }
 }
 
-Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-public static class HermesPowerState {
-    [StructLayout(LayoutKind.Sequential, Pack = 4)]
-    private struct TokenPrivileges {
-        public uint Count;
-        public long Luid;
-        public uint Attributes;
-    }
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr GetCurrentProcess();
-    [DllImport("kernel32.dll")]
-    private static extern bool CloseHandle(IntPtr handle);
-    [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool LookupPrivilegeValue(string system, string name, out long luid);
-    [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref TokenPrivileges privileges,
-        uint length, IntPtr previous, IntPtr required);
-    public static int EnableShutdownPrivilege() {
-        IntPtr token;
-        if (!OpenProcessToken(GetCurrentProcess(), 0x20 | 0x8, out token)) return Marshal.GetLastWin32Error();
-        try {
-            long luid;
-            if (!LookupPrivilegeValue(null, "SeShutdownPrivilege", out luid)) return Marshal.GetLastWin32Error();
-            var privileges = new TokenPrivileges { Count = 1, Luid = luid, Attributes = 2 };
-            if (!AdjustTokenPrivileges(token, false, ref privileges, 0, IntPtr.Zero, IntPtr.Zero))
-                return Marshal.GetLastWin32Error();
-            return Marshal.GetLastWin32Error(); // Includes ERROR_NOT_ALL_ASSIGNED despite a nonzero return.
-        } finally { CloseHandle(token); }
-    }
-    [DllImport("powrprof.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool SetSuspendState([MarshalAs(UnmanagedType.U1)] bool hibernate,
-        [MarshalAs(UnmanagedType.U1)] bool forceCritical, [MarshalAs(UnmanagedType.U1)] bool disableWakeEvent);
-}
-'@
-
 $powerError = [HermesPowerState]::EnableShutdownPrivilege()
+$displayOffError = [HermesPowerState]::CheckDisplayOffCapability()
 $statusFile = "$OperationFile.status.json"
 $lastOperation = $null
 if (Test-Path -LiteralPath $statusFile) {
@@ -75,12 +288,29 @@ if (Test-Path -LiteralPath $statusFile) {
         $lastOperation.state = 'unknown' # A restart must never replay a previously accepted request.
     }
 }
+$displayOffStatusFile = "$OperationFile.display-off.status.json"
+$lastDisplayOffOperation = $null
+if (Test-Path -LiteralPath $displayOffStatusFile) {
+    $lastDisplayOffOperation = Get-Content -LiteralPath $displayOffStatusFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($lastDisplayOffOperation.state -eq 'pending') {
+        $lastDisplayOffOperation.state = 'unknown'
+    }
+}
+
+function Write-OperationStatusFile([string]$Path, [string]$Id, [string]$State, [int]$NativeError = 0) {
+    $record = @{ operation_id = $Id; state = $State; native_error = $NativeError }
+    $json = $record | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText("$Path.tmp", $json, [Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath "$Path.tmp" -Destination $Path -Force
+    return $record
+}
 
 function Save-OperationStatus([string]$Id, [string]$State, [int]$NativeError = 0) {
-    $script:lastOperation = @{ operation_id = $Id; state = $State; native_error = $NativeError }
-    $json = $script:lastOperation | ConvertTo-Json -Compress
-    [IO.File]::WriteAllText("$statusFile.tmp", $json, [Text.UTF8Encoding]::new($false))
-    Move-Item -LiteralPath "$statusFile.tmp" -Destination $statusFile -Force
+    $script:lastOperation = Write-OperationStatusFile $statusFile $Id $State $NativeError
+}
+
+function Save-DisplayOffStatus([string]$Id, [string]$State, [int]$NativeError = 0) {
+    $script:lastDisplayOffOperation = Write-OperationStatusFile $displayOffStatusFile $Id $State $NativeError
 }
 
 function Test-FixedTimeToken([string]$Actual, [string]$Expected) {
@@ -147,7 +377,7 @@ try {
             }
 
             $parts = $requestLine.Split(' ')
-            if ($parts.Length -ne 3 -or $parts[1] -notin @('/health', '/sleep')) {
+            if ($parts.Length -ne 3 -or $parts[1] -notin @('/health', '/sleep', '/display-off')) {
                 Write-HttpResponse $stream 404 'Not Found' @{ error = 'not_found' }
                 continue
             }
@@ -161,10 +391,13 @@ try {
                     ready = ($powerError -eq 0)
                     error = $(if ($powerError -ne 0) { 'shutdown_privilege_missing' } else { $null })
                     last_operation = $lastOperation
+                    display_off_ready = ($displayOffError -eq 0)
+                    display_off_error = $(if ($displayOffError -ne 0) { 'display_privilege_missing' } else { $null })
+                    last_display_off = $lastDisplayOffOperation
                 }
                 continue
             }
-            if ($parts[0] -ne 'POST' -or $parts[1] -ne '/sleep') {
+            if ($parts[0] -ne 'POST' -or $parts[1] -notin @('/sleep', '/display-off')) {
                 Write-HttpResponse $stream 405 'Method Not Allowed' @{ error = 'method_not_allowed' }
                 continue
             }
@@ -188,6 +421,47 @@ try {
             $operationId = [string]$payload.operation_id
             if ($operationId -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,40}$') {
                 Write-HttpResponse $stream 400 'Bad Request' @{ error = 'invalid_operation_id' }
+                continue
+            }
+
+            if ($parts[1] -eq '/display-off') {
+                if ($completedOperations.Contains($operationId)) {
+                    if ($null -ne $lastDisplayOffOperation -and
+                        $lastDisplayOffOperation.operation_id -eq $operationId -and
+                        $lastDisplayOffOperation.state -eq 'failed') {
+                        Write-HttpResponse $stream 409 'Conflict' @{ error = 'display_off_failed'; accepted = $false }
+                        continue
+                    }
+                    Write-HttpResponse $stream 200 'OK' @{ accepted = $true; operation_id = $operationId; duplicate = $true }
+                    continue
+                }
+                if ($displayOffError -ne 0) {
+                    Write-HttpResponse $stream 503 'Service Unavailable' @{ error = 'display_privilege_missing' }
+                    continue
+                }
+                Save-DisplayOffStatus $operationId 'pending'
+                Add-Content -LiteralPath $OperationFile -Value $operationId -Encoding UTF8
+                [void]$completedOperations.Add($operationId)
+
+                $nativeError = [HermesPowerState]::TurnOffDisplay($PSCommandPath)
+                if ($nativeError -eq 0) {
+                    Save-DisplayOffStatus $operationId 'completed' 0
+                    Write-HttpResponse $stream 200 'OK' @{ accepted = $true; operation_id = $operationId }
+                } elseif ($nativeError -eq -2) {
+                    Save-DisplayOffStatus $operationId 'failed' $nativeError
+                    Write-HttpResponse $stream 409 'Conflict' @{
+                        error = 'display_off_no_session'
+                        accepted = $false
+                        operation_id = $operationId
+                    }
+                } else {
+                    Save-DisplayOffStatus $operationId 'failed' $nativeError
+                    Write-HttpResponse $stream 500 'Internal Server Error' @{
+                        error = 'display_off_failed'
+                        accepted = $false
+                        operation_id = $operationId
+                    }
+                }
                 continue
             }
 

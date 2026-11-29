@@ -28,7 +28,15 @@ import java.util.UUID
 @OptIn(ExperimentalCoroutinesApi::class)
 class PcPowerViewModelTest {
     private val dispatcher = StandardTestDispatcher()
-    private val awake = PcPowerStatus(1, "desktop-ryzen7", "awake", wake_available = true, sleep_available = true)
+    private val awake =
+        PcPowerStatus(
+            1,
+            "desktop-ryzen7",
+            "awake",
+            wake_available = true,
+            sleep_available = true,
+            display_off_available = true,
+        )
     private val asleep = awake.copy(power_state = "asleep_or_unreachable")
     private val repository = FakePcPowerRepository(awake)
 
@@ -400,6 +408,46 @@ class PcPowerViewModelTest {
             assertTrue(repository.sleepOperationIds.isEmpty())
         }
 
+    @Test
+    fun displayOffRunsOnceWithSingleStatusRefreshAndRequiresAwakeAndCapability() =
+        runTest(dispatcher) {
+            repository.statusRead = { awake.copy(display_off_available = false) }
+            val model = resumedModel()
+            runCurrent()
+            assertFalse(model.state.value.canDisplayOff)
+            model.displayOff()
+            runCurrent()
+            assertTrue(repository.displayOffOperationIds.isEmpty())
+
+            repository.statusRead = { awake }
+            model.refresh()
+            runCurrent()
+            assertTrue(model.state.value.canDisplayOff)
+            model.displayOff()
+            model.displayOff()
+            runCurrent()
+            advanceUntilIdle()
+            assertEquals(1, repository.displayOffOperationIds.size)
+            UUID.fromString(repository.displayOffOperationIds.single())
+            assertEquals(3, repository.statusCalls)
+            assertFalse(model.state.value.checkingTransition)
+            assertEquals("PCのモニターを消灯しました。", model.state.value.message)
+        }
+
+    @Test
+    fun displayOffFailureShowsErrorWithoutResending() =
+        runTest(dispatcher) {
+            repository.onDisplayOff = { throw IOException() }
+            val model = resumedModel()
+            runCurrent()
+            model.displayOff()
+            advanceUntilIdle()
+            assertEquals(1, repository.displayOffOperationIds.size)
+            assertEquals(2, repository.statusCalls)
+            assertNotNull(model.state.value.error)
+            assertFalse(model.state.value.busy)
+        }
+
     private fun resumedModel(): PcPowerViewModel = PcPowerViewModel(repository).also { it.onScreenResumed() }
 
     private class FakePcPowerRepository(
@@ -408,9 +456,11 @@ class PcPowerViewModelTest {
         var statusCalls = 0
         var wakeCalls = 0
         val sleepOperationIds = mutableListOf<String>()
+        val displayOffOperationIds = mutableListOf<String>()
         var statusRead: suspend () -> PcPowerStatus = { initialStatus }
         var onWake: suspend () -> Unit = {}
         var onSleep: suspend () -> Unit = {}
+        var onDisplayOff: suspend () -> Unit = {}
 
         override suspend fun status(): PcPowerStatus {
             statusCalls++
@@ -427,6 +477,12 @@ class PcPowerViewModelTest {
             sleepOperationIds.add(operationId)
             onSleep()
             return PcPowerActionResponse(1, "desktop-ryzen7", "sleep_accepted", operationId)
+        }
+
+        override suspend fun displayOff(operationId: String): PcPowerActionResponse {
+            displayOffOperationIds.add(operationId)
+            onDisplayOff()
+            return PcPowerActionResponse(1, "desktop-ryzen7", "display_off_completed", operationId)
         }
     }
 }
