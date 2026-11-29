@@ -6,4 +6,4 @@ The JavaScript modules reachable from core/rfb.js are bundled unmodified.
 AUTHORS, LICENSE.txt, the applicable license texts in docs/, and
 vendor/pako/LICENSE accompany the upstream files.
 
-index.html, viewer.css and viewer.js are the Hermes Mobile adapter.
+index.html, init.js, viewer.css and viewer.js are the Hermes Mobile adapter.

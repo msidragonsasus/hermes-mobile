@@ -151,13 +151,7 @@ private class BotScreenWebView(
     private fun localAsset(request: WebResourceRequest): WebResourceResponse {
         val uri = request.url
         val path = uri.encodedPath?.removePrefix("/").orEmpty()
-        val mime =
-            when {
-                path == "index.html" -> "text/html"
-                path == "viewer.css" -> "text/css"
-                path == "viewer.js" || MODULE.matches(path) -> "application/javascript"
-                else -> null
-            }
+        val mime = botScreenAssetMime(path)
         if (mime != null && uri.scheme == "https" && uri.host == HOST && uri.port == -1 &&
             uri.encodedUserInfo == null && uri.encodedQuery == null && request.method == "GET" &&
             (!request.isForMainFrame || path == "index.html")
@@ -219,9 +213,18 @@ private class BotScreenWebView(
 
     private companion object {
         const val HOST = "botscreen.hermes.invalid"
-        val MODULE = Regex("(?:core|vendor/pako)/(?:[\\w-]+/)*[\\w-]+\\.js")
     }
 }
+
+private val MODULE = Regex("(?:core|vendor/pako)/(?:[\\w-]+/)*[\\w-]+\\.js")
+
+internal fun botScreenAssetMime(path: String): String? =
+    when {
+        path == "index.html" -> "text/html"
+        path == "viewer.css" -> "text/css"
+        path == "init.js" || path == "viewer.js" || MODULE.matches(path) -> "application/javascript"
+        else -> null
+    }
 
 @Composable
 internal fun BotScreenDisplay(
