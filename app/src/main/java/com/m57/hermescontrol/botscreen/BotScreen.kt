@@ -1,6 +1,7 @@
 package com.m57.hermescontrol.botscreen
 
 import android.content.ClipData
+import android.content.res.Configuration
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -40,10 +41,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -157,14 +162,12 @@ internal fun BotLiveContent(
         canControl: Boolean,
         modifier: Modifier,
         onController: (BotScreenController?) -> Unit,
-        onCtrlModifierChanged: (Boolean) -> Unit,
         onConnected: () -> Unit,
     ) -> Unit = {
         displayStream,
         displayCanControl,
         displayModifier,
         onController,
-        onCtrlModifierChanged,
         onStreamConnected,
         ->
         BotScreenDisplay(
@@ -172,19 +175,38 @@ internal fun BotLiveContent(
             canControl = displayCanControl,
             modifier = displayModifier,
             onController = onController,
-            onCtrlModifierChanged = onCtrlModifierChanged,
             onConnected = onStreamConnected,
         )
     },
 ) {
     var webController by remember { mutableStateOf<BotScreenController?>(null) }
     val effectiveController = webController ?: initialController
+    var keyboardMode by remember { mutableStateOf(false) }
+    var sawImeOpen by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf(TextFieldValue("")) }
     var ctrlArmed by remember { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf<DisplayLease?>(null) }
+    val focusManager = LocalFocusManager.current
+    val softwareKeyboard = LocalSoftwareKeyboardController.current
+    val configuration = LocalConfiguration.current
     val canControl = snapshot.streaming && snapshot.control == DisplayControl.YOU
     val imeVisible = imeVisibleOverride ?: (WindowInsets.ime.getBottom(LocalDensity.current) > 0)
-    LaunchedEffect(canControl, imeVisible) {
-        if (!canControl || !imeVisible) ctrlArmed = false
+    LaunchedEffect(canControl, keyboardMode, imeVisible) {
+        if (!canControl) {
+            keyboardMode = false
+            sawImeOpen = false
+            ctrlArmed = false
+            draft = TextFieldValue("")
+            focusManager.clearFocus()
+            softwareKeyboard?.hide()
+        } else if (keyboardMode && imeVisible) {
+            sawImeOpen = true
+        } else if (keyboardMode && sawImeOpen && !imeVisible) {
+            keyboardMode = false
+            sawImeOpen = false
+            ctrlArmed = false
+            focusManager.clearFocus()
+        }
     }
     val status = snapshot.status
     val issue = snapshot.issue
@@ -205,7 +227,6 @@ internal fun BotLiveContent(
                                 currentCanControl,
                                 Modifier.fillMaxSize(),
                                 { next -> webController = next },
-                                { active -> ctrlArmed = active },
                                 { latestConnected.value(currentStream) },
                             )
                         }
@@ -239,22 +260,25 @@ internal fun BotLiveContent(
             if (canControl) {
                 IconButton(
                     onClick = {
-                        if (imeVisible) {
+                        if (keyboardMode) {
+                            keyboardMode = false
+                            sawImeOpen = false
                             ctrlArmed = false
-                            effectiveController?.setCtrlModifier(false)
-                            effectiveController?.hideKeyboard()
+                            focusManager.clearFocus()
+                            softwareKeyboard?.hide()
                         } else {
-                            effectiveController?.openKeyboard()
+                            sawImeOpen = false
+                            keyboardMode = true
                         }
                     },
                     enabled = effectiveController != null,
                     modifier = Modifier.testTag("bot_screen_keyboard_toggle"),
                 ) {
                     Icon(
-                        imageVector = if (imeVisible) Icons.Outlined.KeyboardHide else Icons.Outlined.Keyboard,
+                        imageVector = if (keyboardMode) Icons.Outlined.KeyboardHide else Icons.Outlined.Keyboard,
                         contentDescription =
                             stringResource(
-                                if (imeVisible) R.string.bot_screen_keyboard_hide else R.string.bot_screen_keyboard,
+                                if (keyboardMode) R.string.bot_screen_keyboard_hide else R.string.bot_screen_keyboard,
                             ),
                     )
                 }
@@ -307,7 +331,7 @@ internal fun BotLiveContent(
             else -> {
                 Column(Modifier.fillMaxSize().imePadding()) {
                     Column(Modifier.padding(horizontal = 12.dp)) {
-                        if (canControl && imeVisible) {
+                        if (canControl && keyboardMode) {
                             InlineNotice(
                                 text = stringResource(snapshot.control.message()),
                                 tone = NoticeTone.Info,
@@ -365,12 +389,14 @@ internal fun BotLiveContent(
                         }
 
                         else -> {
-                            val showKeyboardBar = imeVisible && canControl && effectiveController != null
-                            val showTouchpad = snapshot.streaming && !imeVisible
+                            val showKeyboardDock = keyboardMode && canControl && effectiveController != null
+                            val showTouchpad = snapshot.streaming && !keyboardMode
+                            val landscapeSplit =
+                                configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+                                    configuration.screenHeightDp < 480
                             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                                 val containerWidth = maxWidth
                                 val containerHeight = maxHeight
-                                val landscapeSplit = containerWidth > containerHeight && containerHeight < 420.dp
                                 val padWidth = (containerWidth * 0.36f).coerceIn(180.dp, 260.dp)
                                 val padHeight = (containerHeight * 0.44f).coerceIn(172.dp, 252.dp)
                                 Column(Modifier.fillMaxSize()) {
@@ -403,13 +429,16 @@ internal fun BotLiveContent(
                                             )
                                         }
                                     }
-                                    if (showKeyboardBar) {
-                                        BotScreenKeyboardBar(
+                                    if (showKeyboardDock) {
+                                        BotScreenKeyboardDock(
+                                            draft = draft,
                                             ctrlArmed = ctrlArmed,
-                                            onToggleCtrl = {
-                                                val next = !ctrlArmed
-                                                ctrlArmed = next
-                                                effectiveController.setCtrlModifier(next)
+                                            onDraftChanged = { draft = it },
+                                            onToggleCtrl = { ctrlArmed = !ctrlArmed },
+                                            onSendText = { text -> effectiveController.sendText(text) },
+                                            onCtrlCharacter = { ch ->
+                                                ctrlArmed = false
+                                                effectiveController.sendCtrlCharacter(ch)
                                             },
                                             onSpecialKey = { key ->
                                                 val hadCtrl = ctrlArmed
@@ -417,9 +446,10 @@ internal fun BotLiveContent(
                                                 effectiveController.sendSpecialKey(key, ctrl = hadCtrl)
                                             },
                                             onSwitchToTouchpad = {
+                                                keyboardMode = false
+                                                sawImeOpen = false
                                                 ctrlArmed = false
-                                                effectiveController.setCtrlModifier(false)
-                                                effectiveController.hideKeyboard()
+                                                focusManager.clearFocus()
                                             },
                                         )
                                     }

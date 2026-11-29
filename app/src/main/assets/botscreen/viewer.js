@@ -6,7 +6,6 @@ import { initLogging } from "./core/util/logging.js";
 initLogging("none");
 
 const host = window.BotScreenHost;
-const keyboard = document.getElementById("keyboard");
 const ALLOWED_BUTTONS = new Set([0x1, 0x2, 0x4]);
 const SPECIAL_KEYS = {
     Backspace: KeyTable.XK_BackSpace,
@@ -32,6 +31,7 @@ const channel = {
     },
     close() {
         if (this.readyState === WebSocket.CLOSED) return;
+        clearTextQueue();
         this.readyState = WebSocket.CLOSED;
         host.failed();
     },
@@ -43,23 +43,55 @@ rfb.focusOnClick = false;
 rfb.scaleViewport = true;
 rfb.resizeSession = false;
 rfb.addEventListener("connect", () => host.connected());
-rfb.addEventListener("disconnect", () => host.failed());
-rfb.addEventListener("credentialsrequired", () => host.failed());
+rfb.addEventListener("disconnect", () => {
+    clearTextQueue();
+    host.failed();
+});
+rfb.addEventListener("credentialsrequired", () => {
+    clearTextQueue();
+    host.failed();
+});
 
 const pointer = { x: 0, y: 0, ready: false };
 let heldButtons = 0;
-let ctrlModifier = false;
+let textQueue = [];
+let textTimer = null;
 
 function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
 }
 
-function setCtrlState(active) {
-    const next = Boolean(active) && !rfb.viewOnly;
-    if (ctrlModifier === next) return;
-    ctrlModifier = next;
-    if (host && typeof host.ctrlChanged === "function") {
-        host.ctrlChanged(ctrlModifier);
+function clearTextQueue() {
+    textQueue = [];
+    if (textTimer !== null) {
+        clearTimeout(textTimer);
+        textTimer = null;
+    }
+}
+
+function drainTextQueue() {
+    textTimer = null;
+    if (!canControlDesktop()) {
+        clearTextQueue();
+        return;
+    }
+    while (textQueue.length > 0) {
+        const character = textQueue.shift();
+        if (character === "\n") {
+            rfb.sendKey(KeyTable.XK_Return, "Enter");
+            continue;
+        }
+        if (character === "\t") {
+            rfb.sendKey(KeyTable.XK_Tab, "Tab");
+            continue;
+        }
+        const cp = character.codePointAt(0);
+        const sym = keysyms.lookup(cp);
+        if (sym) rfb.sendKey(sym);
+        if (cp > 0xff && textQueue.length > 0) {
+            textTimer = setTimeout(drainTextQueue, 25);
+            return;
+        }
     }
 }
 
@@ -117,8 +149,7 @@ function canControlDesktop() {
 
 function sendKeyWithOptionalCtrl(keysym, code, forceCtrl) {
     if (!keysym || !canControlDesktop()) return;
-    const useCtrl = Boolean(forceCtrl) || ctrlModifier;
-    if (useCtrl) setCtrlState(false);
+    const useCtrl = Boolean(forceCtrl);
     if (useCtrl) rfb.sendKey(KeyTable.XK_Control_L, "ControlLeft", true);
     rfb.sendKey(keysym, code, true);
     rfb.sendKey(keysym, code, false);
@@ -157,26 +188,15 @@ window.hermesBotScreen = {
                 rfb._handleMouseButton(pos.x, pos.y, 0);
             }
             heldButtons = 0;
-            setCtrlState(false);
+            clearTextQueue();
             rfb.showDotCursor = false;
             if (rfb._cursor) rfb._cursor._hideCursor();
             rfb.viewOnly = true;
-            keyboard.value = "";
-            keyboard.blur();
             return;
         }
         rfb.viewOnly = false;
         rfb.showDotCursor = true;
         if (ensurePointer()) syncVisualCursor();
-    },
-    focusKeyboard() {
-        if (rfb.viewOnly) return false;
-        keyboard.focus({ preventScroll: true });
-        return document.activeElement === keyboard;
-    },
-    blurKeyboard() {
-        keyboard.value = "";
-        keyboard.blur();
     },
     pointerMove(dx, dy) {
         if (!canControlDesktop() || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
@@ -220,8 +240,20 @@ window.hermesBotScreen = {
         if (clampedX < 0) sendSteps(-clampedX, 1 << 5);
         else if (clampedX > 0) sendSteps(clampedX, 1 << 6);
     },
-    setCtrl(active) {
-        setCtrlState(active);
+    sendText(text) {
+        if (!canControlDesktop() || typeof text !== "string" || text.length === 0) return;
+        const normalized = text.replace(/\r\n|\r/g, "\n");
+        textQueue.push(...normalized);
+        if (textTimer === null) drainTextQueue();
+    },
+    sendCtrlChar(ch) {
+        if (!canControlDesktop() || typeof ch !== "string" || ch.length === 0) return;
+        const raw = [...ch][0];
+        const normalized = raw >= "A" && raw <= "Z" ? raw.toLowerCase() : raw;
+        const sym = keysyms.lookup(normalized.codePointAt(0));
+        if (!sym) return;
+        const code = normalized >= "a" && normalized <= "z" ? "Key" + normalized.toUpperCase() : null;
+        sendKeyWithOptionalCtrl(sym, code, true);
     },
     sendSpecialKey(name, forceCtrl = false) {
         const keysym = SPECIAL_KEYS[name];
@@ -232,45 +264,6 @@ window.hermesBotScreen = {
         rfb.background = css;
     },
 };
-
-let composing = false;
-function sendText() {
-    const text = keyboard.value;
-    keyboard.value = "";
-    if (!canControlDesktop()) return;
-    let first = true;
-    for (const character of text) {
-        if (character === "\n") {
-            sendKeyWithOptionalCtrl(KeyTable.XK_Return, "Enter", false);
-        } else if (first && ctrlModifier) {
-            const normalized = character >= "A" && character <= "Z" ? character.toLowerCase() : character;
-            sendKeyWithOptionalCtrl(keysyms.lookup(normalized.codePointAt(0)), null, true);
-        } else {
-            rfb.sendKey(keysyms.lookup(character.codePointAt(0)));
-        }
-        first = false;
-    }
-}
-
-keyboard.addEventListener("compositionstart", () => { composing = true; });
-keyboard.addEventListener("compositionend", () => {
-    composing = false;
-    sendText();
-});
-keyboard.addEventListener("input", event => {
-    if (composing || event.isComposing || !canControlDesktop()) return;
-    if (event.inputType === "deleteContentBackward") {
-        sendKeyWithOptionalCtrl(KeyTable.XK_BackSpace, "Backspace", false);
-    } else {
-        sendText();
-    }
-});
-keyboard.addEventListener("keydown", event => {
-    if (composing || event.isComposing || !canControlDesktop()) return;
-    if (!(event.key in SPECIAL_KEYS)) return;
-    event.preventDefault();
-    sendKeyWithOptionalCtrl(SPECIAL_KEYS[event.key], event.code || event.key, false);
-});
 
 channel.readyState = WebSocket.OPEN;
 channel.onopen();

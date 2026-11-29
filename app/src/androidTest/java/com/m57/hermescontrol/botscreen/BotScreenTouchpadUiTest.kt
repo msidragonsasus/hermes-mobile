@@ -2,7 +2,6 @@ package com.m57.hermescontrol.botscreen
 
 import android.content.Context
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
@@ -12,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.m57.hermescontrol.R
 import com.m57.hermescontrol.data.ws.DisplayControl
@@ -30,20 +30,11 @@ class BotScreenTouchpadUiTest {
     val compose = createComposeRule()
 
     private class FakeController : BotScreenController {
-        var openKeyboardCount = 0
-        var hideKeyboardCount = 0
         val clicks = mutableListOf<TouchpadButton>()
         val buttonEvents = mutableListOf<Pair<TouchpadButton, Boolean>>()
+        val sentTexts = mutableListOf<String>()
+        val ctrlChars = mutableListOf<Char>()
         val specialKeys = mutableListOf<Pair<RemoteSpecialKey, Boolean>>()
-        val ctrlStates = mutableListOf<Boolean>()
-
-        override fun openKeyboard() {
-            openKeyboardCount++
-        }
-
-        override fun hideKeyboard() {
-            hideKeyboardCount++
-        }
 
         override fun movePointerBy(
             dx: Float,
@@ -66,15 +57,19 @@ class BotScreenTouchpadUiTest {
             dySteps: Int,
         ) = Unit
 
+        override fun sendText(text: String) {
+            sentTexts += text
+        }
+
+        override fun sendCtrlCharacter(char: Char) {
+            ctrlChars += char
+        }
+
         override fun sendSpecialKey(
             key: RemoteSpecialKey,
             ctrl: Boolean,
         ) {
             specialKeys += key to ctrl
-        }
-
-        override fun setCtrlModifier(active: Boolean) {
-            ctrlStates += active
         }
     }
 
@@ -129,7 +124,7 @@ class BotScreenTouchpadUiTest {
                     onConnected = {},
                     imeVisibleOverride = false,
                     initialController = controller,
-                    displaySlot = { _, _, _, _, _, _ -> },
+                    displaySlot = { _, _, _, _, _ -> },
                 )
             }
         }
@@ -144,9 +139,8 @@ class BotScreenTouchpadUiTest {
     }
 
     @Test
-    fun activeControlSwitchesBetweenTouchpadAndKeyboardBarWithIme() {
+    fun activeControlSwitchesBetweenTouchpadAndKeyboardDock() {
         val controller = FakeController()
-        val imeVisible = mutableStateOf(false)
         val humanLease = DisplayLease(human = true, viewerHash = "viewer", epoch = 2L)
         val uiState =
             BotScreenUiState(
@@ -169,9 +163,9 @@ class BotScreenTouchpadUiTest {
                     onHandBack = {},
                     onForceHandBack = {},
                     onConnected = {},
-                    imeVisibleOverride = imeVisible.value,
+                    imeVisibleOverride = false,
                     initialController = controller,
-                    displaySlot = { _, _, _, _, _, _ -> },
+                    displaySlot = { _, _, _, _, _ -> },
                 )
             }
         }
@@ -182,7 +176,6 @@ class BotScreenTouchpadUiTest {
         compose.onNodeWithTag("bot_screen_touchpad_right").performClick()
         compose.onNodeWithTag("bot_screen_touchpad_left").performSemanticsAction(SemanticsActions.OnClick)
         compose.onNodeWithTag("bot_screen_touchpad_right").performSemanticsAction(SemanticsActions.OnClick)
-        compose.onNodeWithTag("bot_screen_keyboard_toggle").performClick()
         compose.runOnIdle {
             assertEquals(
                 listOf(
@@ -194,27 +187,41 @@ class BotScreenTouchpadUiTest {
                 controller.buttonEvents,
             )
             assertEquals(listOf(TouchpadButton.LEFT, TouchpadButton.RIGHT), controller.clicks)
-            assertEquals(1, controller.openKeyboardCount)
-            imeVisible.value = true
         }
 
+        compose.onNodeWithTag("bot_screen_keyboard_toggle").performClick()
         compose.onNodeWithTag("bot_screen_touchpad").assertDoesNotExist()
         compose.onNodeWithTag("bot_screen_keyboard_bar").assertIsDisplayed()
+        compose.onNodeWithTag("bot_screen_text_input").assertIsDisplayed()
+
+        compose.onNodeWithTag("bot_screen_text_input").performTextInput("こんにちは")
+        compose.onNodeWithTag("bot_screen_text_send").performClick()
+
         compose.onNodeWithTag("bot_screen_key_ctrl").assertIsNotSelected()
         compose.onNodeWithTag("bot_screen_key_ctrl").performClick()
         compose.onNodeWithTag("bot_screen_key_ctrl").assertIsSelected()
-        compose.onNodeWithTag("bot_screen_key_esc").performClick()
+        compose.onNodeWithTag("bot_screen_text_input").performTextInput("c")
         compose.onNodeWithTag("bot_screen_key_ctrl").assertIsNotSelected()
-        compose.onNodeWithTag("bot_screen_key_tab").performClick()
-        compose.onNodeWithTag("bot_screen_keyboard_to_touchpad").performClick()
+
+        compose.onNodeWithTag("bot_screen_key_backspace").performClick()
+        compose.onNodeWithTag("bot_screen_key_enter").performClick()
+        compose.onNodeWithTag("bot_screen_key_esc").performClick()
 
         compose.runOnIdle {
-            assertEquals(listOf(true, false), controller.ctrlStates)
+            assertEquals(listOf("こんにちは"), controller.sentTexts)
+            assertEquals(listOf('c'), controller.ctrlChars)
             assertEquals(
-                listOf(RemoteSpecialKey.ESCAPE to true, RemoteSpecialKey.TAB to false),
+                listOf(
+                    RemoteSpecialKey.BACKSPACE to false,
+                    RemoteSpecialKey.ENTER to false,
+                    RemoteSpecialKey.ESCAPE to false,
+                ),
                 controller.specialKeys,
             )
-            assertEquals(1, controller.hideKeyboardCount)
         }
+
+        compose.onNodeWithTag("bot_screen_keyboard_to_touchpad").performClick()
+        compose.onNodeWithTag("bot_screen_touchpad").assertIsDisplayed()
+        compose.onNodeWithTag("bot_screen_keyboard_bar").assertDoesNotExist()
     }
 }

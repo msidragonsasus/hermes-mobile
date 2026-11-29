@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.view.View
 import android.view.ViewGroup
-import android.view.inputmethod.InputMethodManager
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -41,7 +40,6 @@ private class BotScreenWebView(
     context: Context,
     scope: CoroutineScope,
     private val stream: BotScreenStream,
-    private val onCtrlModifierChanged: (Boolean) -> Unit,
     private val onConnected: () -> Unit,
 ) : WebView(context),
     BotScreenController {
@@ -50,7 +48,6 @@ private class BotScreenWebView(
     private var canControl = false
     private var background = ""
     private var released = false
-    private val ime = context.getSystemService(InputMethodManager::class.java)
     private var pendingMoveDx = 0f
     private var pendingMoveDy = 0f
     private var moveScheduled = false
@@ -58,7 +55,8 @@ private class BotScreenWebView(
 
     init {
         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        isFocusableInTouchMode = true
+        isFocusable = false
+        isFocusableInTouchMode = false
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         setDownloadListener { _, _, _, _, _ -> }
         setOnLongClickListener { true }
@@ -153,11 +151,6 @@ private class BotScreenWebView(
 
         @JavascriptInterface
         fun failed() = stream.fail()
-
-        @JavascriptInterface
-        fun ctrlChanged(active: Boolean) {
-            post { if (!released) onCtrlModifierChanged(active) }
-        }
     }
 
     private fun localAsset(request: WebResourceRequest): WebResourceResponse {
@@ -192,7 +185,6 @@ private class BotScreenWebView(
         if (css == background && this.canControl == canControl) return
         if (!canControl && this.canControl) {
             clearPendingMove()
-            ime?.hideSoftInputFromWindow(windowToken, 0)
         }
         this.canControl = canControl
         background = css
@@ -228,23 +220,6 @@ private class BotScreenWebView(
         val formattedDx = String.format(Locale.US, "%.2f", dx)
         val formattedDy = String.format(Locale.US, "%.2f", dy)
         evaluateJavascript("window.hermesBotScreen.pointerMove($formattedDx,$formattedDy)", null)
-    }
-
-    override fun openKeyboard() {
-        if (!canIssueControl()) return
-        requestFocus()
-        evaluateJavascript("window.hermesBotScreen.focusKeyboard()") {
-            if (!released && canControl && it == "true") ime?.showSoftInput(this, 0)
-        }
-    }
-
-    override fun hideKeyboard() {
-        if (released) return
-        if (ready.isCompleted) {
-            evaluateJavascript("window.hermesBotScreen.blurKeyboard()", null)
-        }
-        ime?.hideSoftInputFromWindow(windowToken, 0)
-        clearFocus()
     }
 
     override fun movePointerBy(
@@ -287,6 +262,16 @@ private class BotScreenWebView(
         evaluateJavascript("window.hermesBotScreen.pointerScroll($clampedX,$clampedY)", null)
     }
 
+    override fun sendText(text: String) {
+        if (!canIssueControl() || text.isEmpty()) return
+        evaluateJavascript("window.hermesBotScreen.sendText(${JsonPrimitive(text)})", null)
+    }
+
+    override fun sendCtrlCharacter(char: Char) {
+        if (!canIssueControl()) return
+        evaluateJavascript("window.hermesBotScreen.sendCtrlChar(${JsonPrimitive(char.toString())})", null)
+    }
+
     override fun sendSpecialKey(
         key: RemoteSpecialKey,
         ctrl: Boolean,
@@ -295,16 +280,10 @@ private class BotScreenWebView(
         evaluateJavascript("window.hermesBotScreen.sendSpecialKey(${JsonPrimitive(key.jsName)},$ctrl)", null)
     }
 
-    override fun setCtrlModifier(active: Boolean) {
-        if (!canIssueControl()) return
-        evaluateJavascript("window.hermesBotScreen.setCtrl($active)", null)
-    }
-
     fun release() {
         released = true
         clearPendingMove()
         reading?.cancel()
-        if (canControl) ime?.hideSoftInputFromWindow(windowToken, 0)
         removeJavascriptInterface("BotScreenHost")
         stopLoading()
         destroy()
@@ -331,12 +310,10 @@ internal fun BotScreenDisplay(
     canControl: Boolean,
     modifier: Modifier = Modifier,
     onController: (BotScreenController?) -> Unit,
-    onCtrlModifierChanged: (Boolean) -> Unit = {},
     onConnected: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val latestConnected = rememberUpdatedState(onConnected)
-    val latestCtrlChanged = rememberUpdatedState(onCtrlModifierChanged)
     val background = MaterialTheme.colorScheme.surface.toArgb()
     val context = LocalContext.current
     AndroidView(
@@ -346,7 +323,6 @@ internal fun BotScreenDisplay(
                 context = context,
                 scope = scope,
                 stream = stream,
-                onCtrlModifierChanged = { latestCtrlChanged.value(it) },
                 onConnected = { latestConnected.value() },
             ).also { view -> onController(view) }
         },

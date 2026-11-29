@@ -43,10 +43,14 @@
     <string name="bot_screen_key_ctrl">Ctrl</string>
     <string name="bot_screen_key_esc">Esc</string>
     <string name="bot_screen_key_tab">Tab</string>
+    <string name="bot_screen_key_backspace">削除</string>
+    <string name="bot_screen_key_enter">改行</string>
     <string name="bot_screen_key_left">左矢印</string>
     <string name="bot_screen_key_up">上矢印</string>
     <string name="bot_screen_key_down">下矢印</string>
     <string name="bot_screen_key_right">右矢印</string>
+    <string name="bot_screen_input_placeholder">入力して送信</string>
+    <string name="bot_screen_input_send">送信</string>
     <string name="bot_screen_lost">画面の配信が終了しました</string>
     <string name="bot_screen_control_taken">別のユーザーが操作を引き継いだため、配信が切断されました</string>
     <string name="bot_screen_ticket_expired">画面へのアクセスを更新できませんでした</string>

@@ -58,9 +58,9 @@ class BotScreenAssetTest {
             "pointerButton(",
             "pointerClick(",
             "pointerScroll(",
-            "setCtrl(",
+            "sendText(",
+            "sendCtrlChar(",
             "sendSpecialKey(",
-            "blurKeyboard(",
             "showDotCursor",
             "rfb.viewOnly",
         ).forEach { expected ->

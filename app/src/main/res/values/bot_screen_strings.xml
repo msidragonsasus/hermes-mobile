@@ -43,10 +43,14 @@
     <string name="bot_screen_key_ctrl">Ctrl</string>
     <string name="bot_screen_key_esc">Esc</string>
     <string name="bot_screen_key_tab">Tab</string>
+    <string name="bot_screen_key_backspace">Backspace</string>
+    <string name="bot_screen_key_enter">Enter</string>
     <string name="bot_screen_key_left">Left</string>
     <string name="bot_screen_key_up">Up</string>
     <string name="bot_screen_key_down">Down</string>
     <string name="bot_screen_key_right">Right</string>
+    <string name="bot_screen_input_placeholder">Type text to send…</string>
+    <string name="bot_screen_input_send">Send</string>
     <string name="bot_screen_lost">Screen stream ended</string>
     <string name="bot_screen_control_taken">The screen stream ended when another viewer took control</string>
     <string name="bot_screen_ticket_expired">Could not refresh access to the screen</string>

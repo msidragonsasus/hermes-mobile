@@ -22,10 +22,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,17 +38,28 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -53,6 +69,9 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.m57.hermescontrol.R
@@ -71,6 +90,8 @@ internal enum class RemoteSpecialKey(
 ) {
     ESCAPE("Escape"),
     TAB("Tab"),
+    BACKSPACE("Backspace"),
+    ENTER("Enter"),
     ARROW_LEFT("ArrowLeft"),
     ARROW_UP("ArrowUp"),
     ARROW_DOWN("ArrowDown"),
@@ -78,10 +99,6 @@ internal enum class RemoteSpecialKey(
 }
 
 internal interface BotScreenController {
-    fun openKeyboard()
-
-    fun hideKeyboard()
-
     fun movePointerBy(
         dx: Float,
         dy: Float,
@@ -99,12 +116,14 @@ internal interface BotScreenController {
         dySteps: Int,
     )
 
+    fun sendText(text: String)
+
+    fun sendCtrlCharacter(char: Char)
+
     fun sendSpecialKey(
         key: RemoteSpecialKey,
         ctrl: Boolean = false,
     )
-
-    fun setCtrlModifier(active: Boolean)
 }
 
 internal data class TouchPointer(
@@ -832,6 +851,18 @@ internal fun BotScreenKeyboardBar(
                     testTag = "bot_screen_key_ctrl",
                 )
                 KeyboardBarKey(
+                    label = "⌫",
+                    accessibilityLabel = stringResource(R.string.bot_screen_key_backspace),
+                    onClick = { onSpecialKey(RemoteSpecialKey.BACKSPACE) },
+                    testTag = "bot_screen_key_backspace",
+                )
+                KeyboardBarKey(
+                    label = "⏎",
+                    accessibilityLabel = stringResource(R.string.bot_screen_key_enter),
+                    onClick = { onSpecialKey(RemoteSpecialKey.ENTER) },
+                    testTag = "bot_screen_key_enter",
+                )
+                KeyboardBarKey(
                     label = "←",
                     accessibilityLabel = stringResource(R.string.bot_screen_key_left),
                     onClick = { onSpecialKey(RemoteSpecialKey.ARROW_LEFT) },
@@ -921,6 +952,152 @@ private fun KeyboardBarKey(
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
             )
+        }
+    }
+}
+
+@Composable
+internal fun BotScreenKeyboardDock(
+    draft: TextFieldValue,
+    ctrlArmed: Boolean,
+    onDraftChanged: (TextFieldValue) -> Unit,
+    onToggleCtrl: () -> Unit,
+    onSendText: (String) -> Unit,
+    onCtrlCharacter: (Char) -> Unit,
+    onSpecialKey: (RemoteSpecialKey) -> Unit,
+    onSwitchToTouchpad: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val placeholder = stringResource(R.string.bot_screen_input_placeholder)
+    val sendLabel = stringResource(R.string.bot_screen_input_send)
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        focusRequester.requestFocus()
+        keyboardController?.show()
+    }
+
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
+        BotScreenKeyboardBar(
+            ctrlArmed = ctrlArmed,
+            onToggleCtrl = onToggleCtrl,
+            onSpecialKey = onSpecialKey,
+            onSwitchToTouchpad = {
+                keyboardController?.hide()
+                onSwitchToTouchpad()
+            },
+        )
+        Surface(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BasicTextField(
+                    value = draft,
+                    onValueChange = { next ->
+                        val prevText = draft.text
+                        val nextText = next.text
+                        if (ctrlArmed && prevText.isEmpty() && nextText.length == 1 && nextText[0] in '!'..'~') {
+                            onCtrlCharacter(nextText[0])
+                            onDraftChanged(TextFieldValue(""))
+                        } else {
+                            onDraftChanged(next)
+                        }
+                    },
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .focusRequester(focusRequester)
+                            .onPreviewKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown || draft.text.isNotEmpty()) {
+                                    return@onPreviewKeyEvent false
+                                }
+                                when (event.key) {
+                                    Key.Backspace -> {
+                                        onSpecialKey(RemoteSpecialKey.BACKSPACE)
+                                        true
+                                    }
+
+                                    Key.Enter, Key.NumPadEnter -> {
+                                        onSpecialKey(RemoteSpecialKey.ENTER)
+                                        true
+                                    }
+
+                                    else -> {
+                                        false
+                                    }
+                                }
+                            }.testTag("bot_screen_text_input"),
+                    singleLine = true,
+                    textStyle =
+                        MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions =
+                        KeyboardOptions(
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Send,
+                        ),
+                    keyboardActions =
+                        KeyboardActions(
+                            onSend = {
+                                if (draft.text.isNotEmpty()) {
+                                    onSendText(draft.text)
+                                    onDraftChanged(TextFieldValue(""))
+                                } else {
+                                    onSpecialKey(RemoteSpecialKey.ENTER)
+                                }
+                            },
+                        ),
+                    decorationBox = { innerTextField ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (draft.text.isEmpty()) {
+                                Text(
+                                    text = placeholder,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
+                )
+                IconButton(
+                    onClick = {
+                        if (draft.text.isNotEmpty()) {
+                            onSendText(draft.text)
+                            onDraftChanged(TextFieldValue(""))
+                        } else {
+                            onSpecialKey(RemoteSpecialKey.ENTER)
+                        }
+                    },
+                    modifier = Modifier.testTag("bot_screen_text_send"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = sendLabel,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
         }
     }
 }
