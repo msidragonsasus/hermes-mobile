@@ -33,6 +33,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import okio.ByteString.Companion.decodeBase64
 import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.util.Locale
 import kotlin.coroutines.resume
 
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
@@ -40,14 +41,20 @@ private class BotScreenWebView(
     context: Context,
     scope: CoroutineScope,
     private val stream: BotScreenStream,
+    private val onCtrlModifierChanged: (Boolean) -> Unit,
     private val onConnected: () -> Unit,
-) : WebView(context) {
+) : WebView(context),
+    BotScreenController {
     private val ready = CompletableDeferred<Unit>()
     private var reading: Job? = null
     private var canControl = false
     private var background = ""
     private var released = false
     private val ime = context.getSystemService(InputMethodManager::class.java)
+    private var pendingMoveDx = 0f
+    private var pendingMoveDy = 0f
+    private var moveScheduled = false
+    private val flushMoveRunnable = Runnable { flushPendingMove() }
 
     init {
         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -146,6 +153,11 @@ private class BotScreenWebView(
 
         @JavascriptInterface
         fun failed() = stream.fail()
+
+        @JavascriptInterface
+        fun ctrlChanged(active: Boolean) {
+            post { if (!released) onCtrlModifierChanged(active) }
+        }
     }
 
     private fun localAsset(request: WebResourceRequest): WebResourceResponse {
@@ -178,7 +190,10 @@ private class BotScreenWebView(
     ) {
         val css = "#%06x".format(backgroundArgb and 0xffffff)
         if (css == background && this.canControl == canControl) return
-        if (!canControl && this.canControl) ime?.hideSoftInputFromWindow(windowToken, 0)
+        if (!canControl && this.canControl) {
+            clearPendingMove()
+            ime?.hideSoftInputFromWindow(windowToken, 0)
+        }
         this.canControl = canControl
         background = css
         setBackgroundColor(backgroundArgb)
@@ -194,16 +209,100 @@ private class BotScreenWebView(
         )
     }
 
-    fun openKeyboard() {
-        if (!canControl || !ready.isCompleted) return
+    private fun canIssueControl(): Boolean = !released && canControl && ready.isCompleted
+
+    private fun clearPendingMove() {
+        removeCallbacks(flushMoveRunnable)
+        moveScheduled = false
+        pendingMoveDx = 0f
+        pendingMoveDy = 0f
+    }
+
+    private fun flushPendingMove() {
+        moveScheduled = false
+        val dx = pendingMoveDx
+        val dy = pendingMoveDy
+        pendingMoveDx = 0f
+        pendingMoveDy = 0f
+        if (!canIssueControl() || (dx == 0f && dy == 0f)) return
+        val formattedDx = String.format(Locale.US, "%.2f", dx)
+        val formattedDy = String.format(Locale.US, "%.2f", dy)
+        evaluateJavascript("window.hermesBotScreen.pointerMove($formattedDx,$formattedDy)", null)
+    }
+
+    override fun openKeyboard() {
+        if (!canIssueControl()) return
         requestFocus()
         evaluateJavascript("window.hermesBotScreen.focusKeyboard()") {
             if (!released && canControl && it == "true") ime?.showSoftInput(this, 0)
         }
     }
 
+    override fun hideKeyboard() {
+        if (released) return
+        if (ready.isCompleted) {
+            evaluateJavascript("window.hermesBotScreen.blurKeyboard()", null)
+        }
+        ime?.hideSoftInputFromWindow(windowToken, 0)
+        clearFocus()
+    }
+
+    override fun movePointerBy(
+        dx: Float,
+        dy: Float,
+    ) {
+        if (!canIssueControl() || !dx.isFinite() || !dy.isFinite()) return
+        pendingMoveDx += dx
+        pendingMoveDy += dy
+        if (!moveScheduled) {
+            moveScheduled = true
+            postOnAnimation(flushMoveRunnable)
+        }
+    }
+
+    override fun clickPointer(button: TouchpadButton) {
+        if (!canIssueControl()) return
+        flushPendingMove()
+        evaluateJavascript("window.hermesBotScreen.pointerClick(${button.mask})", null)
+    }
+
+    override fun setPointerButton(
+        button: TouchpadButton,
+        down: Boolean,
+    ) {
+        if (!canIssueControl()) return
+        flushPendingMove()
+        evaluateJavascript("window.hermesBotScreen.pointerButton(${button.mask},$down)", null)
+    }
+
+    override fun scrollPointer(
+        dxSteps: Int,
+        dySteps: Int,
+    ) {
+        if (!canIssueControl()) return
+        flushPendingMove()
+        val clampedX = dxSteps.coerceIn(-12, 12)
+        val clampedY = dySteps.coerceIn(-12, 12)
+        if (clampedX == 0 && clampedY == 0) return
+        evaluateJavascript("window.hermesBotScreen.pointerScroll($clampedX,$clampedY)", null)
+    }
+
+    override fun sendSpecialKey(
+        key: RemoteSpecialKey,
+        ctrl: Boolean,
+    ) {
+        if (!canIssueControl()) return
+        evaluateJavascript("window.hermesBotScreen.sendSpecialKey(${JsonPrimitive(key.jsName)},$ctrl)", null)
+    }
+
+    override fun setCtrlModifier(active: Boolean) {
+        if (!canIssueControl()) return
+        evaluateJavascript("window.hermesBotScreen.setCtrl($active)", null)
+    }
+
     fun release() {
         released = true
+        clearPendingMove()
         reading?.cancel()
         if (canControl) ime?.hideSoftInputFromWindow(windowToken, 0)
         removeJavascriptInterface("BotScreenHost")
@@ -231,22 +330,29 @@ internal fun BotScreenDisplay(
     stream: BotScreenStream,
     canControl: Boolean,
     modifier: Modifier = Modifier,
-    onKeyboard: ((() -> Unit)?) -> Unit,
+    onController: (BotScreenController?) -> Unit,
+    onCtrlModifierChanged: (Boolean) -> Unit = {},
     onConnected: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val latestConnected = rememberUpdatedState(onConnected)
+    val latestCtrlChanged = rememberUpdatedState(onCtrlModifierChanged)
     val background = MaterialTheme.colorScheme.surface.toArgb()
     val context = LocalContext.current
     AndroidView(
         modifier = modifier.clipToBounds(),
         factory = {
-            BotScreenWebView(context, scope, stream) { latestConnected.value() }
-                .also { view -> onKeyboard(view::openKeyboard) }
+            BotScreenWebView(
+                context = context,
+                scope = scope,
+                stream = stream,
+                onCtrlModifierChanged = { latestCtrlChanged.value(it) },
+                onConnected = { latestConnected.value() },
+            ).also { view -> onController(view) }
         },
         update = { it.update(canControl, background) },
         onRelease = {
-            onKeyboard(null)
+            onController(null)
             it.release()
         },
     )

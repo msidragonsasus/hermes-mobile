@@ -2,14 +2,22 @@ package com.m57.hermescontrol.botscreen
 
 import android.content.ClipData
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -19,11 +27,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -139,13 +150,74 @@ internal fun BotLiveContent(
     onHandBack: () -> Unit,
     onForceHandBack: (DisplayLease) -> Unit,
     onConnected: (BotScreenStream) -> Unit,
+    imeVisibleOverride: Boolean? = null,
+    initialController: BotScreenController? = null,
+    displaySlot: @Composable (
+        stream: BotScreenStream,
+        canControl: Boolean,
+        modifier: Modifier,
+        onController: (BotScreenController?) -> Unit,
+        onCtrlModifierChanged: (Boolean) -> Unit,
+        onConnected: () -> Unit,
+    ) -> Unit = {
+        displayStream,
+        displayCanControl,
+        displayModifier,
+        onController,
+        onCtrlModifierChanged,
+        onStreamConnected,
+        ->
+        BotScreenDisplay(
+            stream = displayStream,
+            canControl = displayCanControl,
+            modifier = displayModifier,
+            onController = onController,
+            onCtrlModifierChanged = onCtrlModifierChanged,
+            onConnected = onStreamConnected,
+        )
+    },
 ) {
-    var keyboard by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var webController by remember { mutableStateOf<BotScreenController?>(null) }
+    val effectiveController = webController ?: initialController
+    var ctrlArmed by remember { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf<DisplayLease?>(null) }
     val canControl = snapshot.streaming && snapshot.control == DisplayControl.YOU
+    val imeVisible = imeVisibleOverride ?: (WindowInsets.ime.getBottom(LocalDensity.current) > 0)
+    LaunchedEffect(canControl, imeVisible) {
+        if (!canControl || !imeVisible) ctrlArmed = false
+    }
     val status = snapshot.status
     val issue = snapshot.issue
-    val stream = snapshot.stream
+    val latestSnapshot = rememberUpdatedState(snapshot)
+    val latestConnected = rememberUpdatedState(onConnected)
+    val latestDisplaySlot = rememberUpdatedState(displaySlot)
+    val liveDisplay =
+        remember {
+            movableContentOf { slotModifier: Modifier ->
+                val currentSnapshot = latestSnapshot.value
+                val currentStream = currentSnapshot.stream
+                val currentCanControl = currentSnapshot.streaming && currentSnapshot.control == DisplayControl.YOU
+                Box(slotModifier) {
+                    if (currentStream != null) {
+                        key(currentStream) {
+                            latestDisplaySlot.value(
+                                currentStream,
+                                currentCanControl,
+                                Modifier.fillMaxSize(),
+                                { next -> webController = next },
+                                { active -> ctrlArmed = active },
+                                { latestConnected.value(currentStream) },
+                            )
+                        }
+                    }
+                    if (!currentSnapshot.streaming) {
+                        LoadingState(
+                            subtitle = stringResource(R.string.bot_screen_connecting),
+                        )
+                    }
+                }
+            }
+        }
     val titleLineHeight = MaterialTheme.typography.titleLarge.lineHeight
     val titleHeight = with(LocalDensity.current) { titleLineHeight.toDp() * 2 + 8.dp }
 
@@ -165,8 +237,26 @@ internal fun BotLiveContent(
         showShellMenu = false,
         actions = {
             if (canControl) {
-                IconButton(onClick = { keyboard?.invoke() }, enabled = keyboard != null) {
-                    Icon(Icons.Outlined.Keyboard, contentDescription = stringResource(R.string.bot_screen_keyboard))
+                IconButton(
+                    onClick = {
+                        if (imeVisible) {
+                            ctrlArmed = false
+                            effectiveController?.setCtrlModifier(false)
+                            effectiveController?.hideKeyboard()
+                        } else {
+                            effectiveController?.openKeyboard()
+                        }
+                    },
+                    enabled = effectiveController != null,
+                    modifier = Modifier.testTag("bot_screen_keyboard_toggle"),
+                ) {
+                    Icon(
+                        imageVector = if (imeVisible) Icons.Outlined.KeyboardHide else Icons.Outlined.Keyboard,
+                        contentDescription =
+                            stringResource(
+                                if (imeVisible) R.string.bot_screen_keyboard_hide else R.string.bot_screen_keyboard,
+                            ),
+                    )
                 }
             }
         },
@@ -217,39 +307,46 @@ internal fun BotLiveContent(
             else -> {
                 Column(Modifier.fillMaxSize().imePadding()) {
                     Column(Modifier.padding(horizontal = 12.dp)) {
-                        InlineNotice(
-                            text = stringResource(snapshot.control.message()),
-                            tone =
-                                if (snapshot.control ==
-                                    DisplayControl.OTHER
-                                ) {
-                                    NoticeTone.Warning
-                                } else {
-                                    NoticeTone.Info
-                                },
-                        )
-                        FlowRow {
-                            when (snapshot.control) {
-                                DisplayControl.BOT, DisplayControl.OTHER -> {
-                                    PrimaryPillButton(
-                                        onClick = onTakeOver,
-                                        enabled = snapshot.streaming && !snapshot.busy,
-                                    ) { Text(stringResource(R.string.bot_screen_take_over)) }
+                        if (canControl && imeVisible) {
+                            InlineNotice(
+                                text = stringResource(snapshot.control.message()),
+                                tone = NoticeTone.Info,
+                                actionLabel = stringResource(R.string.bot_screen_hand_back),
+                                onAction = onHandBack.takeUnless { snapshot.busy },
+                            )
+                        } else {
+                            InlineNotice(
+                                text = stringResource(snapshot.control.message()),
+                                tone =
                                     if (snapshot.control == DisplayControl.OTHER) {
-                                        TextButton(
-                                            onClick = { confirmation = snapshot.lease },
-                                            enabled = !snapshot.busy && snapshot.lease != null,
-                                        ) { Text(stringResource(R.string.bot_screen_force_hand_back)) }
+                                        NoticeTone.Warning
+                                    } else {
+                                        NoticeTone.Info
+                                    },
+                            )
+                            FlowRow {
+                                when (snapshot.control) {
+                                    DisplayControl.BOT, DisplayControl.OTHER -> {
+                                        PrimaryPillButton(
+                                            onClick = onTakeOver,
+                                            enabled = snapshot.streaming && !snapshot.busy,
+                                        ) { Text(stringResource(R.string.bot_screen_take_over)) }
+                                        if (snapshot.control == DisplayControl.OTHER) {
+                                            TextButton(
+                                                onClick = { confirmation = snapshot.lease },
+                                                enabled = !snapshot.busy && snapshot.lease != null,
+                                            ) { Text(stringResource(R.string.bot_screen_force_hand_back)) }
+                                        }
                                     }
-                                }
 
-                                DisplayControl.YOU -> {
-                                    TextButton(onClick = onHandBack, enabled = !snapshot.busy) {
-                                        Text(stringResource(R.string.bot_screen_hand_back))
+                                    DisplayControl.YOU -> {
+                                        TextButton(onClick = onHandBack, enabled = !snapshot.busy) {
+                                            Text(stringResource(R.string.bot_screen_hand_back))
+                                        }
                                     }
-                                }
 
-                                DisplayControl.UNKNOWN -> {}
+                                    DisplayControl.UNKNOWN -> {}
+                                }
                             }
                         }
                         if (issue != null && snapshot.streamEnd == null) {
@@ -268,22 +365,64 @@ internal fun BotLiveContent(
                         }
 
                         else -> {
-                            Box(Modifier.weight(1f).fillMaxWidth()) {
-                                if (stream != null) {
-                                    key(stream) {
-                                        BotScreenDisplay(
-                                            stream = stream,
-                                            canControl = canControl,
-                                            modifier = Modifier.fillMaxSize(),
-                                            onKeyboard = { keyboard = it },
-                                            onConnected = { onConnected(stream) },
+                            val showKeyboardBar = imeVisible && canControl && effectiveController != null
+                            val showTouchpad = snapshot.streaming && !imeVisible
+                            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                                val containerWidth = maxWidth
+                                val containerHeight = maxHeight
+                                val landscapeSplit = containerWidth > containerHeight && containerHeight < 420.dp
+                                val padWidth = (containerWidth * 0.36f).coerceIn(180.dp, 260.dp)
+                                val padHeight = (containerHeight * 0.44f).coerceIn(172.dp, 252.dp)
+                                Column(Modifier.fillMaxSize()) {
+                                    if (landscapeSplit) {
+                                        Row(Modifier.weight(1f).fillMaxWidth()) {
+                                            liveDisplay(Modifier.weight(1f).fillMaxHeight())
+                                            if (showTouchpad) {
+                                                BotScreenTouchpad(
+                                                    enabled = canControl && effectiveController != null,
+                                                    controller = effectiveController,
+                                                    modifier =
+                                                        Modifier
+                                                            .width(padWidth)
+                                                            .fillMaxHeight()
+                                                            .padding(top = 8.dp, end = 12.dp, bottom = 8.dp),
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        liveDisplay(Modifier.weight(1f).fillMaxWidth())
+                                        if (showTouchpad) {
+                                            BotScreenTouchpad(
+                                                enabled = canControl && effectiveController != null,
+                                                controller = effectiveController,
+                                                modifier =
+                                                    Modifier
+                                                        .fillMaxWidth()
+                                                        .height(padHeight)
+                                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            )
+                                        }
+                                    }
+                                    if (showKeyboardBar) {
+                                        BotScreenKeyboardBar(
+                                            ctrlArmed = ctrlArmed,
+                                            onToggleCtrl = {
+                                                val next = !ctrlArmed
+                                                ctrlArmed = next
+                                                effectiveController.setCtrlModifier(next)
+                                            },
+                                            onSpecialKey = { key ->
+                                                val hadCtrl = ctrlArmed
+                                                if (hadCtrl) ctrlArmed = false
+                                                effectiveController.sendSpecialKey(key, ctrl = hadCtrl)
+                                            },
+                                            onSwitchToTouchpad = {
+                                                ctrlArmed = false
+                                                effectiveController.setCtrlModifier(false)
+                                                effectiveController.hideKeyboard()
+                                            },
                                         )
                                     }
-                                }
-                                if (!snapshot.streaming) {
-                                    LoadingState(
-                                        subtitle = stringResource(R.string.bot_screen_connecting),
-                                    )
                                 }
                             }
                         }

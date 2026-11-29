@@ -43,4 +43,28 @@ class BotScreenAssetTest {
         assertNotEquals(-1, viewerScriptIndex)
         assertTrue("init.js must load strictly before viewer.js", initScriptIndex < viewerScriptIndex)
     }
+
+    @Test
+    fun viewerJsExposesGuardedTouchpadAndKeyboardBridgeMethods() {
+        val assetsDir =
+            listOf(
+                File("app/src/main/assets/botscreen"),
+                File("src/main/assets/botscreen"),
+            ).first { it.isDirectory }
+        val viewer = File(assetsDir, "viewer.js").readText()
+
+        listOf(
+            "pointerMove(",
+            "pointerButton(",
+            "pointerClick(",
+            "pointerScroll(",
+            "setCtrl(",
+            "sendSpecialKey(",
+            "blurKeyboard(",
+            "showDotCursor",
+            "rfb.viewOnly",
+        ).forEach { expected ->
+            assertTrue("viewer.js must contain $expected", viewer.contains(expected))
+        }
+    }
 }
