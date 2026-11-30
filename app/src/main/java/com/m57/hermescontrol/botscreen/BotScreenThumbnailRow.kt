@@ -129,9 +129,17 @@ internal fun BotScreenOperationCard(
     }
     // Headless browser work has no screen to look at.
     if (operation.toolName != COMPUTER_USE && snapshot.status?.running != true) return
+    BotScreenOperationContent(snapshot, operation) { NavigationController.navigateTo(BotScreenKey(profile)) }
+}
+
+@Composable
+internal fun BotScreenOperationContent(
+    snapshot: BotScreenUiState,
+    operation: ChatMessage,
+    open: () -> Unit,
+) {
     val action = screenAction(operation)
     val browser = operation.toolName != COMPUTER_USE
-    val open = { NavigationController.navigateTo(BotScreenKey(profile)) }
     val openLabel =
         stringResource(if (browser) R.string.bot_screen_open_browser else R.string.bot_screen_open_screen)
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
@@ -283,7 +291,7 @@ private fun BotScreenThumbnail(
 
     Box(
         modifier
-            .aspectRatio(1.6f)
+            .aspectRatio(bitmap?.let { it.width.toFloat() / it.height } ?: 1.6f)
             .clip(MaterialTheme.shapes.medium)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center,
