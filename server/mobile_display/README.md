@@ -11,15 +11,15 @@ The plugin has no tools, model calls, credentials, network calls, configuration
 writes, or background workers. It does not grant tool-override permission. `tui`
 alone is never treated as proof of a graphical client or a text-only terminal.
 
-## Version 0.6.0: negotiated turn surfaces
+## Version 0.7.0: negotiated turn surfaces
 
 When the host provides `ctx.register_client_surface`, the plugin registers
-`mobile-v1`, `mobile-v2` and `mobile-v3`. The server owns the catalog text, and the
-Android client sends its original text plus `surface: "mobile-v3"` only when that
+`mobile-v1` through `mobile-v4`. The server owns the catalog text, and the
+Android client sends its original text plus `surface: "mobile-v4"` only when that
 exact name is advertised by `gateway.capabilities`. The host carries the note in
 the model-input sidecar; the user transcript remains free of the display suffix.
 
-`NATIVE_CATALOG.md` is v3; `NATIVE_CATALOG_V1.md` and `NATIVE_CATALOG_V2.md` retain
+`NATIVE_CATALOG.md` is v4; `NATIVE_CATALOG_V1.md` to `NATIVE_CATALOG_V3.md` retain
 descriptors shipped by those Android versions. There were two v2 descriptors;
 the earlier one is used as their common supported subset. Tests compare the
 bundled descriptors with `NativeUiInstructions.kt` and enforce the 6000-character

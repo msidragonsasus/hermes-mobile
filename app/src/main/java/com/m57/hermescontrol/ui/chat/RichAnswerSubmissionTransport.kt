@@ -18,10 +18,17 @@ internal class RichAnswerSubmissionTransport(
         queued: Boolean,
         surface: String?,
     ): SubmissionResult<PromptAcceptance> {
-        val requestedSurface = surface ?: NativeUiInstructions.SURFACE
+        var requestedSurface = surface ?: NativeUiInstructions.SURFACE
         // Image-only prompts have empty text. Their bytes are staged separately on the session.
-        val supported =
+        var supported =
             if (text.trimStart().startsWith("/")) null else delegate.clientSurfaceSupport(scope, requestedSurface)
+        // A server with the older catalog keeps its own note; only `replies` is missing from it.
+        if (supported == false && surface == null &&
+            delegate.clientSurfaceSupport(scope, NativeUiInstructions.PREVIOUS_SURFACE) == true
+        ) {
+            requestedSurface = NativeUiInstructions.PREVIOUS_SURFACE
+            supported = true
+        }
         // session.redirect has no per-turn surface field. Keep its steer semantics and send clean
         // text on modern servers. Only confirmed legacy servers need the inline display descriptor.
         return delegate.submitPrompt(

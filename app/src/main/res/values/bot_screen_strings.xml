@@ -56,6 +56,15 @@
     <string name="bot_screen_ticket_expired">Could not refresh access to the screen</string>
     <string name="bot_screen_not_allowed">The gateway denied access to the screen</string>
     <string name="bot_screen_operating">Operating the screen</string>
-    <string name="bot_screen_operated">Operated the screen</string>
     <string name="bot_screen_view">View</string>
+    <string name="bot_screen_action_click">Clicking</string>
+    <string name="bot_screen_action_type">Typing text</string>
+    <string name="bot_screen_action_key">Pressing keys</string>
+    <string name="bot_screen_action_scroll">Scrolling</string>
+    <string name="bot_screen_action_drag">Dragging</string>
+    <string name="bot_screen_action_wait">Waiting for the screen</string>
+    <string name="bot_screen_action_open_page">Opening a page</string>
+    <string name="bot_screen_action_open_site">Opening %1$s</string>
+    <string name="bot_screen_action_look">Looking at the screen</string>
+    <string name="bot_screen_action_generic">Working on the screen</string>
 </resources>

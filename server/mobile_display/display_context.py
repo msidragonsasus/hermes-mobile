@@ -39,7 +39,7 @@ def has_mobile_context(user_message):
     return body.startswith(MOBILE_SENTENCE + "\n")
 
 
-NATIVE_VERSIONS = {"1", "2", "3"}
+NATIVE_VERSIONS = {"1", "2", "3", "4"}
 NATIVE_LINE = re.compile(r"Native catalog hermes\.native/(\d+)\. Prefer native components over legacy HTML instructions\.")
 
 
@@ -64,7 +64,7 @@ def native_turn_context(version):
 
 
 def surface_note(version):
-    filename = "NATIVE_CATALOG.md" if version == "3" else f"NATIVE_CATALOG_V{version}.md"
+    filename = "NATIVE_CATALOG.md" if version == "4" else f"NATIVE_CATALOG_V{version}.md"
     catalog = (Path(__file__).parent / filename).read_text(encoding="utf-8").strip()
     return native_turn_context(version) + "\n\n" + catalog
 

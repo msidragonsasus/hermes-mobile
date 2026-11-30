@@ -21,15 +21,15 @@ class RichAnswerSubmissionTransportTest {
     fun advertisedCurrentSurfacePreservesExactTextAndQueueFlags() =
         runTest {
             val delegate = mockk<HermesSubmissionTransport>()
-            coEvery { delegate.clientSurfaceSupport(scope, "mobile-v3") } returns true
+            coEvery { delegate.clientSurfaceSupport(scope, "mobile-v4") } returns true
             val text = "  図で説明して\n"
-            coEvery { delegate.submitPrompt(scope, session, text, false, true, "mobile-v3") } returns
+            coEvery { delegate.submitPrompt(scope, session, text, false, true, "mobile-v4") } returns
                 SubmissionResult.Unknown
             assertEquals(
                 SubmissionResult.Unknown,
                 RichAnswerSubmissionTransport(delegate).submitPrompt(scope, session, text, queued = true),
             )
-            coVerify(exactly = 1) { delegate.submitPrompt(scope, session, text, false, true, "mobile-v3") }
+            coVerify(exactly = 1) { delegate.submitPrompt(scope, session, text, false, true, "mobile-v4") }
         }
 
     @Test
@@ -79,7 +79,7 @@ class RichAnswerSubmissionTransportTest {
         runTest {
             val delegate = mockk<HermesSubmissionTransport>()
             val text = "スクショ見せて"
-            coEvery { delegate.clientSurfaceSupport(scope, "mobile-v3") } returns true
+            coEvery { delegate.clientSurfaceSupport(scope, "mobile-v4") } returns true
             coEvery { delegate.submitPrompt(scope, session, text, true, false, null) } returns SubmissionResult.Unknown
             val result = RichAnswerSubmissionTransport(delegate).submitPrompt(scope, session, text, redirect = true)
             assertEquals(SubmissionResult.Unknown, result)
@@ -91,7 +91,7 @@ class RichAnswerSubmissionTransportTest {
         runTest {
             val delegate = mockk<HermesSubmissionTransport>()
             val text = "画像を確認して"
-            coEvery { delegate.clientSurfaceSupport(scope, "mobile-v3") } returns null
+            coEvery { delegate.clientSurfaceSupport(scope, "mobile-v4") } returns null
             coEvery { delegate.submitPrompt(scope, session, text, false, false, null) } returns SubmissionResult.Unknown
             val result = RichAnswerSubmissionTransport(delegate).submitPrompt(scope, session, text)
             assertEquals(SubmissionResult.Unknown, result)

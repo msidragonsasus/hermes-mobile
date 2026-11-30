@@ -1,5 +1,6 @@
 package com.m57.hermescontrol.ui.chat.fullbleed
 
+import com.m57.hermescontrol.botscreen.isScreenTool
 import com.m57.hermescontrol.data.model.BrainstormSnapshot
 import com.m57.hermescontrol.ui.chat.ChatMessage
 import com.m57.hermescontrol.ui.chat.MessageRole
@@ -19,8 +20,11 @@ internal data class MainChatRow(
     val nativeIdentity: String? = null,
     val reply: ReplyFooter? = null,
     val brainstorm: BrainstormSnapshot? = null,
-    val computerUseRunning: Boolean? = null,
+    val screenOperation: ChatMessage? = null,
 )
+
+/** One key for the whole conversation, so at most one screen card can exist. */
+internal const val SCREEN_OPERATION_KEY = "screen-operation"
 
 internal const val MAIN_CHAT_WAITING_KEY = "main-chat-waiting"
 
@@ -41,6 +45,19 @@ internal fun ChatMessage.isMainChatSearchable(): Boolean =
         else -> false
     }
 
+/** The newest screen tool call of the unfinished response. Finished turns have none. */
+internal fun activeScreenOperation(
+    messages: List<ChatMessage>,
+    ledger: ResponseLedger,
+): ChatMessage? {
+    val active =
+        ledger.responses.singleOrNull {
+            it.id == ledger.activeId && it.finishedAt == null && it.authority.terminals.isEmpty()
+        } ?: return null
+    val ids = active.messageIds.toSet()
+    return messages.lastOrNull { it.role == MessageRole.TOOL && it.id in ids && isScreenTool(it.toolName) }
+}
+
 /**
  * Use the canonical turn planner to align picks from the transcript with their user prompts.
  * Build turns in reading order, then return newest-first lazy indices for the reversed column.
@@ -54,7 +71,7 @@ internal fun planMainChatTimeline(
     allowReplyActions: Boolean = true,
     showsLivePreview: Boolean = false,
     brainstormsById: Map<String, BrainstormSnapshot> = emptyMap(),
-    turnEnded: Boolean = false,
+    showScreenOperation: Boolean = false,
 ): List<MainChatRow> {
     val turns = groupIntoTurnsWithStreaming(messages, streamingSlot, ledger, showsLivePreview)
     val duplicateBrainstormIds = BrainstormParser.duplicateBrainstormMessageIds(turns)
@@ -67,7 +84,6 @@ internal fun planMainChatTimeline(
                 responses = ledger.responses.filterNot { it.id == ledger.activeId },
             )
         }
-    val activeMessageIds = if (turnEnded) emptySet() else ledger.activeTurnMessageIds()
     val footers = turns.replyFooters(ReplyLifecycle(ledger = actionLedger))
     return buildList {
         var nativeTurnAnchor = "leading"
@@ -82,7 +98,6 @@ internal fun planMainChatTimeline(
 
                 is ChatTurn.Agent -> {
                     var proseIndex = 0
-                    val computerUse = turn.firstComputerUse()
                     for (entry in turn.entries) {
                         when (entry) {
                             is AgentEntry.Prose -> {
@@ -115,15 +130,7 @@ internal fun planMainChatTimeline(
 
                             is AgentEntry.ToolRow -> {
                                 val message = entry.message
-                                if (entry === computerUse) {
-                                    add(
-                                        MainChatRow(
-                                            "botscreen-${message.id}",
-                                            message,
-                                            computerUseRunning = message.id in activeMessageIds,
-                                        ),
-                                    )
-                                } else if (!entry.isCollapsedTool(computerUse, duplicateBrainstormIds)) {
+                                if (message.id !in duplicateBrainstormIds) {
                                     val snapshot = BrainstormParser.resolveForToolMessage(message, mergedBrainstorms)
                                     if (snapshot != null) {
                                         add(MainChatRow("brainstorm-" + message.id, message, brainstorm = snapshot))
@@ -137,6 +144,11 @@ internal fun planMainChatTimeline(
                         }
                     }
                 }
+            }
+        }
+        if (showScreenOperation) {
+            activeScreenOperation(messages, ledger)?.let {
+                add(MainChatRow(SCREEN_OPERATION_KEY, message = null, screenOperation = it))
             }
         }
         if (waitingForFirstText && streamingSlot == null) add(MainChatRow(MAIN_CHAT_WAITING_KEY))

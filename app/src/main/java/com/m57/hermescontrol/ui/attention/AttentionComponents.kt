@@ -1,5 +1,6 @@
 package com.m57.hermescontrol.ui.attention
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,16 +15,27 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,6 +48,7 @@ import com.m57.hermescontrol.navigation.AttentionDetailKey
 import com.m57.hermescontrol.theme.LocalHermesStatusColors
 import com.m57.hermescontrol.theme.LocalSpacing
 import com.m57.hermescontrol.ui.chat.ApprovalInfo
+import com.m57.hermescontrol.ui.chat.LocalNativeUiHost
 import com.m57.hermescontrol.ui.common.PrimaryPillButton
 
 @Composable
@@ -132,9 +145,9 @@ internal fun ApprovalOperationBlock(
 }
 
 /**
- * Chat-inline approval, decided in place like the worker's `WorkerApprovalObject`.
- * Once the request is closed (expired, answered, unknown) it folds to one quiet line
- * that still opens the details.
+ * Chat-inline approval, decided in place: what is asked, why, the exact operation, two equal
+ * buttons. A lost connection holds the card open instead of closing it; an ended request says so
+ * and can be asked for again. Answered requests fold to one quiet line.
  */
 @Composable
 fun ApprovalRequestCard(
@@ -146,60 +159,133 @@ fun ApprovalRequestCard(
     val operation = info.command?.takeIf { it.isNotBlank() }
     val description = info.description?.takeIf { it.isNotBlank() && it != operation }
     val openDetails = info.ref?.let { ref -> { NavigationController.navigateTo(AttentionDetailKey(ref)) } }
+    val host = LocalNativeUiHost.current
+    val summary = operation ?: description
+    val ended = info.status == AttentionStatus.EXPIRED && info.ref != null && summary != null
 
-    if (!info.status.isOpenDecision()) {
-        ClosedApprovalLine(info.status, operation ?: description, openDetails, modifier)
+    if (!info.status.isOpenDecision() && !info.held && !ended) {
+        ClosedApprovalLine(info.status, info.decision, summary, openDetails, modifier)
         return
     }
 
+    val scheme = MaterialTheme.colorScheme
+    val canRespond = info.responseEnabled && info.status == AttentionStatus.PENDING
     Surface(
         modifier = modifier.fillMaxWidth().testTag("approval_request_card"),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = MaterialTheme.shapes.medium,
+        color = scheme.surfaceContainer,
+        shape = MaterialTheme.shapes.large,
     ) {
         Column(
             modifier = Modifier.padding(spacing.md),
             verticalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
             Text(
-                text = description ?: stringResource(R.string.attention_approval_heading),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                text =
+                    stringResource(
+                        if (ended) R.string.approval_ended_title else approvalHeadline(operation, description),
+                    ),
+                style = MaterialTheme.typography.titleMedium,
+                color = scheme.onSurface,
+                modifier = Modifier.semantics { heading() },
             )
-            operation?.let { ApprovalOperationBlock(it) }
-            if (info.status == AttentionStatus.SUBMITTING || !info.responseEnabled) {
-                AttentionStatusLabel(info.status, info.responseEnabled)
+            description?.let {
+                Text(it, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (openDetails != null) {
-                    TextButton(onClick = openDetails, shapes = ButtonDefaults.shapes()) {
-                        Text(stringResource(R.string.attention_details_short))
+            operation?.let { ExpandableOperation(it) }
+            when {
+                ended -> ApprovalNote(stringResource(R.string.approval_ended_note))
+                info.status == AttentionStatus.SUBMITTING -> ApprovalNote(stringResource(R.string.attention_submitting))
+                info.held || !info.responseEnabled -> ApprovalNote(stringResource(R.string.approval_held_note))
+            }
+            if (ended) {
+                if (host != null) {
+                    val retry = stringResource(R.string.approval_retry_message, summary.take(2000))
+                    PrimaryPillButton(
+                        onClick = { if (host.canSubmit) host.submit(retry) },
+                        enabled = host.canSubmit,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("approval_card_retry"),
+                    ) {
+                        Text(stringResource(R.string.approval_retry))
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                val canRespond = info.responseEnabled && info.status == AttentionStatus.PENDING
-                TextButton(
-                    onClick = { onRespond("deny") },
-                    enabled = canRespond && info.offers("deny"),
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.testTag("approval_card_deny"),
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                 ) {
-                    Text(stringResource(R.string.attention_deny))
+                    FilledTonalButton(
+                        onClick = { onRespond("deny") },
+                        enabled = canRespond && info.offers("deny"),
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("approval_card_deny"),
+                    ) {
+                        Text(stringResource(R.string.attention_deny))
+                    }
+                    PrimaryPillButton(
+                        onClick = { onRespond("once") },
+                        enabled = canRespond && info.offers("once"),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("approval_card_once"),
+                    ) {
+                        Text(stringResource(R.string.attention_once))
+                    }
                 }
-                PrimaryPillButton(
-                    onClick = { onRespond("once") },
-                    enabled = canRespond && info.offers("once"),
-                    modifier = Modifier.testTag("approval_card_once"),
+            }
+            if (openDetails != null) {
+                TextButton(
+                    onClick = openDetails,
+                    shapes = ButtonDefaults.shapes(),
+                    colors = ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant),
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
                 ) {
-                    Text(stringResource(R.string.attention_once))
+                    Text(stringResource(R.string.attention_details_short))
                 }
             }
         }
     }
+}
+
+/** Long commands start at six lines; the rest is one tap away, never cut for good. */
+@Composable
+private fun ExpandableOperation(text: String) {
+    var expanded by rememberSaveable(text) { mutableStateOf(false) }
+    var overflows by remember(text) { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier.fillMaxWidth().animateContentSize(),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = MaterialTheme.shapes.medium,
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = if (expanded) Int.MAX_VALUE else 6,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { if (!expanded) overflows = it.hasVisualOverflow },
+            )
+            if (overflows || expanded) {
+                Text(
+                    text = stringResource(if (expanded) R.string.approval_show_less else R.string.approval_show_all),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier =
+                        Modifier
+                            .clickable(role = Role.Button) { expanded = !expanded }
+                            .padding(vertical = 12.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ApprovalNote(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }
 
 private fun ApprovalInfo.offers(choice: String): Boolean = choices?.let { choice in it } ?: true
@@ -207,6 +293,7 @@ private fun ApprovalInfo.offers(choice: String): Boolean = choices?.let { choice
 @Composable
 private fun ClosedApprovalLine(
     status: AttentionStatus,
+    decision: String?,
     summary: String?,
     onOpen: (() -> Unit)?,
     modifier: Modifier = Modifier,
@@ -214,9 +301,21 @@ private fun ClosedApprovalLine(
     val state =
         stringResource(
             when (status) {
-                AttentionStatus.CONFIRMED -> R.string.attention_closed_confirmed
-                AttentionStatus.EXPIRED -> R.string.attention_closed_expired
-                else -> R.string.attention_closed_unknown
+                AttentionStatus.CONFIRMED -> {
+                    when (decision) {
+                        "once" -> R.string.approval_closed_allowed
+                        "deny" -> R.string.approval_closed_denied
+                        else -> R.string.attention_closed_confirmed
+                    }
+                }
+
+                AttentionStatus.EXPIRED -> {
+                    R.string.attention_closed_expired
+                }
+
+                else -> {
+                    R.string.attention_closed_unknown
+                }
             },
         )
     val color = MaterialTheme.colorScheme.onSurfaceVariant

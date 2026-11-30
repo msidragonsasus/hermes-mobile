@@ -25,10 +25,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.m57.hermescontrol.R
-import com.m57.hermescontrol.botscreen.BotScreenConversationCard
-import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.data.model.BrainstormSnapshot
 import com.m57.hermescontrol.theme.LocalChatFontScale
 import com.m57.hermescontrol.ui.chat.ChatBubble
@@ -131,9 +128,6 @@ fun FullBleedChatList(
         val thinkingInActivity =
             showThinkingIndicator && (turns.lastOrNull() as? ChatTurn.Agent)?.hasActivity() == true
         val replyFooters = plan.replyFooters
-        val profileName by AuthManager.activeProfileId.collectAsStateWithLifecycle()
-        val activeMessageIds =
-            if (replyLifecycle.responseEnded) emptySet() else replyLifecycle.ledger.activeTurnMessageIds()
         val duplicateBrainstormIds = BrainstormParser.duplicateBrainstormMessageIds(turns)
         val mergedBrainstorms = BrainstormParser.collectMergedFromMessages(messages, brainstormsById)
         // messageId → LazyColumn item index. The lazy list has EXTRA items
@@ -252,7 +246,6 @@ fun FullBleedChatList(
                             var firstProseSeen = false
                             val replyFooter = replyFooters.getOrNull(turnIndex)
                             val lastEntry = turn.entries.last()
-                            val computerUse = turn.firstComputerUse()
                             val hasActivity = turn.hasActivity()
                             val turnKey = if (hasActivity) turn.tabKey() else ""
                             val activityExpanded = turnKey in expandedTurns
@@ -285,12 +278,12 @@ fun FullBleedChatList(
                                             toolCount =
                                                 turn.entries.count {
                                                     it is AgentEntry.ToolRow &&
-                                                        it.isFoldedTool()
+                                                        !BrainstormParser.isBrainstormToolMessage(it.message)
                                                 },
                                             toolRunning =
                                                 turn.entries.any {
                                                     it is AgentEntry.ToolRow &&
-                                                        it.isFoldedTool() &&
+                                                        !BrainstormParser.isBrainstormToolMessage(it.message) &&
                                                         it.message.toolStatus ==
                                                         com.m57.hermescontrol.ui.chat.ToolStatus.RUNNING
                                                 },
@@ -320,9 +313,7 @@ fun FullBleedChatList(
                                 }
                             }
                             turn.entries.forEach entries@{ entry ->
-                                if (entry is AgentEntry.ToolRow &&
-                                    entry.isCollapsedTool(computerUse, duplicateBrainstormIds)
-                                ) {
+                                if (entry is AgentEntry.ToolRow && entry.message.id in duplicateBrainstormIds) {
                                     entryIndex++
                                     return@entries
                                 }
@@ -416,16 +407,6 @@ fun FullBleedChatList(
 
                                     is AgentEntry.ToolRow -> {
                                         val toolMessage = entry.message
-                                        if (entry === computerUse) {
-                                            item(key = "botscreen-${toolMessage.id}") {
-                                                BotScreenConversationCard(
-                                                    profile = profileName ?: "default",
-                                                    running = toolMessage.id in activeMessageIds,
-                                                )
-                                            }
-                                            entryIndex++
-                                            return@entries
-                                        }
                                         val milestone = toolMilestones[entryIndex]
                                         val brainstormSnapshot =
                                             BrainstormParser.resolveForToolMessage(toolMessage, mergedBrainstorms)

@@ -26,6 +26,10 @@ data class ApprovalInfo(
     val ref: RequestRef? = null,
     val status: AttentionStatus = AttentionStatus.PENDING,
     val responseEnabled: Boolean = false,
+    /** Connection lost before any answer was sent: keep the card open until the request is observed again. */
+    val held: Boolean = false,
+    /** The choice this device sent; shown only once the server confirmed it. */
+    val decision: String? = null,
 )
 
 internal const val APPROVAL_MESSAGE_PREFIX = "承認が必要です\n"

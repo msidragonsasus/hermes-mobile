@@ -1,6 +1,5 @@
 package com.m57.hermescontrol.ui.chat.fullbleed
 
-import com.m57.hermescontrol.data.model.SessionMessage
 import com.m57.hermescontrol.data.model.SpecialistSetupDraft
 import com.m57.hermescontrol.data.model.SpecialistSetupMessage
 import com.m57.hermescontrol.data.model.SpecialistSetupSnapshot
@@ -16,9 +15,7 @@ import com.m57.hermescontrol.ui.chat.ResponseRecord
 import com.m57.hermescontrol.ui.chat.SPECIALIST_SETUP_REVIEW
 import com.m57.hermescontrol.ui.chat.SpecialistChatState
 import com.m57.hermescontrol.ui.chat.ToolStatus
-import com.m57.hermescontrol.ui.chat.mapServerMessages
 import com.m57.hermescontrol.ui.chat.projectMessages
-import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -116,58 +113,32 @@ class MainChatTimelinePlanTest {
     }
 
     @Test
-    fun computerUseCollapsesAtFirstCallAndTracksItsOwnTurnUntilCompletion() {
+    fun onlyTheRunningTurnShowsOneScreenCardAtTheTail() {
         val first = ChatMessage(id = "first", role = MessageRole.TOOL, content = "", toolName = "computer_use")
-        val between = partial.copy(id = "between", isStreaming = false)
-        val second = first.copy(id = "second", toolStatus = ToolStatus.RUNNING)
         val next = first.copy(id = "next")
-        val transcript = listOf(requestA, first, between, second, requestB, next)
+        val latest = first.copy(id = "latest", toolName = "browser_navigate")
+        val transcript = listOf(requestA, first, requestB, next, latest)
         val active =
             ledger.copy(
+                activeId = "response-B",
                 responses =
                     listOf(
-                        ledger.responses.first().copy(messageIds = listOf(first.id, between.id, second.id)),
-                        ledger.responses.last().copy(messageIds = listOf(next.id)),
+                        ledger.responses.first().copy(messageIds = listOf(first.id)),
+                        ledger.responses.last().copy(messageIds = listOf(next.id, latest.id)),
                     ),
             )
 
-        val running = planMainChatTimeline(transcript, null, active, false)
+        fun plan(
+            current: ResponseLedger,
+            show: Boolean = true,
+        ) = planMainChatTimeline(transcript, null, current, false, showScreenOperation = show)
+
+        val running = plan(active)
+        assertEquals(listOf(SCREEN_OPERATION_KEY, "user-B", "user-A"), running.map { it.key })
+        assertEquals("latest", running.first().screenOperation?.id)
+        assertEquals(listOf("user-B", "user-A"), plan(active, show = false).map { it.key })
         val completed = active.update(active.activeId) { it.copy(finishedAt = 1L) }
-        val finished = planMainChatTimeline(transcript, null, completed, false)
-
-        assertEquals(
-            listOf("botscreen-next", "user-B", "prose-between", "botscreen-first", "user-A"),
-            running.map { it.key },
-        )
-        assertEquals(running.map { it.key }, finished.map { it.key })
-        assertEquals(listOf(false, true), running.mapNotNull { it.computerUseRunning })
-        assertEquals(listOf(false, false), finished.mapNotNull { it.computerUseRunning })
-        val endedAfterRecovery = planMainChatTimeline(transcript, null, active, false, turnEnded = true)
-        assertEquals(listOf(false, false), endedAfterRecovery.mapNotNull { it.computerUseRunning })
-    }
-
-    @Test
-    fun screenCardDoesNotAppearForOtherToolsOrProseMentioningComputerUse() {
-        val tool = ChatMessage(id = "tool", role = MessageRole.TOOL, content = "computer_use", toolName = "terminal")
-        val prose = partial.copy(content = "computer_use", isStreaming = false)
-        val rows = planMainChatTimeline(listOf(requestA, tool, prose), null, ResponseLedger(), false)
-
-        assertEquals(listOf("prose-reply-A", "user-A"), rows.map { it.key })
-        assertTrue(rows.none { it.computerUseRunning != null })
-    }
-
-    @Test
-    fun coldHistoryWithToolNameRestoresACompletedCard() {
-        val row =
-            Json.decodeFromString<SessionMessage>(
-                """{"id":1,"role":"tool","tool_name":"computer_use","tool_call_id":"call-1","content":"result"}""",
-            )
-        val history = mapServerMessages("session", listOf(row), 0, true, emptyList())
-        val rows = planMainChatTimeline(listOf(requestA) + history, null, ResponseLedger(), false)
-
-        assertEquals(listOf("botscreen-rest-session-1", "user-A"), rows.map { it.key })
-        assertEquals(false, rows.first().computerUseRunning)
-        assertEquals(0, ChatSearchController().findMatches(history, "result", mainChatOnly = true).totalMatches)
+        assertEquals(listOf("user-B", "user-A"), plan(completed).map { it.key })
     }
 
     @Test

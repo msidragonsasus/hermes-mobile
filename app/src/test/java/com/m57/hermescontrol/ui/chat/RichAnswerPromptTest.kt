@@ -11,7 +11,7 @@ class RichAnswerPromptTest {
         val wire = RichAnswerPrompt.append(text)
         assertTrue(wire.startsWith(text))
         assertTrue(wire.contains("hermes-ui-v2"))
-        assertTrue(wire.contains("Native catalog hermes.native/3"))
+        assertTrue(wire.contains("Native catalog hermes.native/4"))
         assertEquals(wire, RichAnswerPrompt.append(wire))
         assertEquals(text, RichAnswerPrompt.visibleText(wire))
     }

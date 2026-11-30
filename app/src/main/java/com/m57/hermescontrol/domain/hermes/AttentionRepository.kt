@@ -143,7 +143,8 @@ class AttentionRepository {
             a.session.runtimeId == b.session.runtimeId && a.requestId == b.requestId && a.questionId == b.questionId &&
             a.serverRequestId == b.serverRequestId
 
-    private fun wasAttempted(ref: RequestRef): Boolean = responseAttempts.any { coalesces(it, ref) }
+    @Synchronized
+    fun wasAttempted(ref: RequestRef): Boolean = responseAttempts.any { coalesces(it, ref) }
 
     @Synchronized
     fun observe(item: AttentionItem): AttentionItem {

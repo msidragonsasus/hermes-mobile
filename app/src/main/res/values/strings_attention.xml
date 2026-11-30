@@ -36,4 +36,23 @@
     <string name="attention_closed_expired">expired</string>
     <string name="attention_closed_confirmed">answered</string>
     <string name="attention_closed_unknown">result unknown</string>
+    <string name="approval_ask_screen">Allow the bot to operate the screen?</string>
+    <string name="approval_ask_delete">Allow deleting files?</string>
+    <string name="approval_ask_disk">Allow changing a whole disk?</string>
+    <string name="approval_ask_remote_code">Allow running a downloaded script?</string>
+    <string name="approval_ask_power">Allow shutting down or restarting?</string>
+    <string name="approval_ask_service">Allow stopping or restarting a program?</string>
+    <string name="approval_ask_secret">Allow access to secrets?</string>
+    <string name="approval_ask_git">Allow changing a Git repository?</string>
+    <string name="approval_ask_system">Allow changing settings or permissions?</string>
+    <string name="approval_ask_command">Allow running this command?</string>
+    <string name="approval_ended_title">This approval has closed</string>
+    <string name="approval_ended_note">This device can no longer answer. Ask again if it is still needed.</string>
+    <string name="approval_held_note">Checking the connection. You can answer once it is back.</string>
+    <string name="approval_retry">Ask again</string>
+    <string name="approval_retry_message">The approval for this operation closed before I could answer. If it has not run yet, try it again and ask me for approval:\n%1$s</string>
+    <string name="approval_show_all">Show all</string>
+    <string name="approval_show_less">Show less</string>
+    <string name="approval_closed_allowed">allowed</string>
+    <string name="approval_closed_denied">rejected</string>
 </resources>

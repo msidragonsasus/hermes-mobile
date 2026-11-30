@@ -24,21 +24,6 @@ class FullBleedTurnsTest {
     private fun entries(vararg e: AgentEntry) = ChatTurn.Agent(e.toList())
 
     @Test
-    fun `search indices count one visible screen row per turn`() {
-        val user = msg("user", MessageRole.USER)
-        val first = msg("screen-first", MessageRole.TOOL).copy(toolName = "computer_use")
-        val second = first.copy(id = "screen-second")
-        val brainstorm = msg("brainstorm", MessageRole.TOOL, """{"brainstorm_id":"b"}""")
-        val answer = msg("answer", MessageRole.ASSISTANT)
-        val turns = groupIntoTurns(listOf(user, first, brainstorm, second, answer))
-
-        assertEquals(
-            mapOf("user" to 0, "screen-first" to 1, "brainstorm" to 2, "answer" to 3),
-            messageIdToLazyIndex(turns),
-        )
-    }
-
-    @Test
     fun `empty list produces no turns`() {
         assertEquals(emptyList<ChatTurn>(), groupIntoTurns(emptyList()))
     }

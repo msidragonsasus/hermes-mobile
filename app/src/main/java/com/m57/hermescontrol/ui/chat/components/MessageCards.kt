@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -43,19 +44,15 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lightbulb
-import androidx.compose.material.icons.outlined.QuestionAnswer
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SuggestionChip
-import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -105,6 +102,7 @@ import com.m57.hermescontrol.theme.LocalHermesStatusColors
 import com.m57.hermescontrol.ui.chat.ClarifyUi
 import com.m57.hermescontrol.ui.chat.SubagentIndicator
 import com.m57.hermescontrol.ui.common.HermesTextField
+import com.m57.hermescontrol.ui.common.OptionRow
 import kotlinx.coroutines.delay
 
 @Composable
@@ -494,127 +492,91 @@ fun ClarifyBubble(
         mutableStateOf(false)
     }
     val anyAnswerable = questions.any { clarifyRequest.canRespond(it.qid) }
+    var writingOpened by remember(clarifyRequest.ref, clarifyRequest.clarifyId) { mutableStateOf(false) }
+    // A lone single-choice question needs only its options; everything else needs the editor and send.
+    val writing = writingOpened || isBatch || questions.any { it.choices.isEmpty() || it.multiSelect }
 
     ConversationActionCard(
         modifier = modifier.testTag("clarify_bubble"),
         horizontalGutter = 12.dp,
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.semantics(mergeDescendants = true) { heading() },
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.QuestionAnswer,
-                    contentDescription = null,
-                    tint = scheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "Hermesからの質問",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-
             questions.forEachIndexed { index, q ->
                 val answerable = clarifyRequest.canRespond(q.qid)
                 val status = clarifyRequest.questionStates[q.qid]
                 val hasLock =
                     clarifyRequest.questionLocks.containsKey(q.qid) || clarifyRequest.lockedAnswers.containsKey(q.qid)
 
-                Spacer(Modifier.height(if (index == 0) 12.dp else 24.dp))
+                if (index > 0) Spacer(Modifier.height(24.dp))
                 Text(
                     text = if (isBatch) "${index + 1}. ${q.question}" else q.question,
                     style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
                     color = scheme.onSurface,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().semantics { heading() },
                 )
 
                 if (answerable) {
                     if (q.choices.isNotEmpty()) {
-                        val customBlank = customTextByQid[q.qid].isNullOrBlank()
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text =
-                                when {
-                                    q.multiSelect -> "複数選択できます。選んだら送信してください"
-                                    !isBatch && customBlank -> "選ぶとその回答をすぐに送信します"
-                                    !isBatch -> "選んだ回答と入力した内容をまとめて送信します"
-                                    else -> "1つ選んでください"
-                                },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            val selectedSet = selectedChoicesByQid[q.qid] ?: emptySet()
+                        if (q.multiSelect) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "複数選択できます",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        val selectedSet = selectedChoicesByQid[q.qid] ?: emptySet()
+                        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             q.choices.forEach { choice ->
-                                val isSelected = selectedSet.contains(choice)
-                                FilterChip(
+                                val isSelected = choice in selectedSet
+                                OptionRow(
+                                    label = choice,
                                     selected = isSelected,
-                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    enabled = true,
+                                    multiSelect = q.multiSelect,
                                     onClick = {
                                         if (q.multiSelect) {
                                             val updated = if (isSelected) selectedSet - choice else selectedSet + choice
                                             selectedChoicesByQid = selectedChoicesByQid + (q.qid to updated)
+                                        } else if (!isBatch && customTextByQid[q.qid].isNullOrBlank()) {
+                                            // One tap answers a lone single-select question.
+                                            selectedChoicesByQid = selectedChoicesByQid + (q.qid to setOf(choice))
+                                            onRespondSingle(choice)
                                         } else {
-                                            if (!isBatch && customTextByQid[q.qid].isNullOrBlank()) {
-                                                // Fast 1-tap respond for lone single-select question when no custom text is entered
-                                                selectedChoicesByQid = selectedChoicesByQid + (q.qid to setOf(choice))
-                                                onRespondSingle(choice)
-                                            } else {
-                                                val updated = if (isSelected) emptySet() else setOf(choice)
-                                                selectedChoicesByQid = selectedChoicesByQid + (q.qid to updated)
-                                            }
+                                            val updated = if (isSelected) emptySet() else setOf(choice)
+                                            selectedChoicesByQid = selectedChoicesByQid + (q.qid to updated)
                                         }
                                     },
-                                    label = { Text(choice) },
-                                    leadingIcon =
-                                        if (isSelected) {
-                                            {
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            }
-                                        } else {
-                                            null
-                                        },
                                 )
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(12.dp))
-                    HermesTextField(
-                        value = customTextByQid[q.qid].orEmpty(),
-                        onValueChange = { newText ->
-                            customTextByQid = customTextByQid + (q.qid to newText)
-                        },
-                        label = {
-                            Text(
-                                if (q.choices.isEmpty()) {
-                                    stringResource(R.string.message_your_response)
-                                } else {
-                                    "その他の回答（任意）"
-                                },
-                            )
-                        },
-                        textStyle = MaterialTheme.typography.bodyLarge,
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .testTag("clarify_input_${q.qid}"),
-                        minLines = 2,
-                    )
+                    if (writing) {
+                        Spacer(Modifier.height(12.dp))
+                        HermesTextField(
+                            value = customTextByQid[q.qid].orEmpty(),
+                            onValueChange = { newText ->
+                                customTextByQid = customTextByQid + (q.qid to newText)
+                            },
+                            label = {
+                                Text(
+                                    if (q.choices.isEmpty()) {
+                                        stringResource(R.string.message_your_response)
+                                    } else {
+                                        "その他の回答（任意）"
+                                    },
+                                )
+                            },
+                            textStyle = MaterialTheme.typography.bodyLarge,
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .testTag("clarify_input_${q.qid}"),
+                            minLines = 2,
+                        )
+                    }
                 } else {
                     clarifyStatusOf(
                         status = status,
@@ -625,7 +587,17 @@ fun ClarifyBubble(
                     val lockedAnswer =
                         clarifyRequest.lockedAnswers[q.qid] ?: clarifyRequest.questionLocks[q.qid]?.answer
                     val draft = composeClarifyAnswer(selectedChoicesByQid[q.qid], customTextByQid[q.qid])
+                    val chosen = lockedAnswer ?: draft
                     when {
+                        status == AttentionStatus.CONFIRMED && chosen in q.choices -> {
+                            Spacer(Modifier.height(12.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                q.choices.forEach { choice ->
+                                    OptionRow(choice, selected = choice == chosen, enabled = false, onClick = {})
+                                }
+                            }
+                        }
+
                         hasLock && lockedAnswer == null -> {
                             ClarifyReadOnlyAnswer(label = null, text = "回答を辞退しました")
                         }
@@ -659,7 +631,14 @@ fun ClarifyBubble(
                 }
             }
 
-            if (anyAnswerable) {
+            if (anyAnswerable && !writing) {
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    QuietAction("自分で書く", Modifier.testTag("clarify_write")) { writingOpened = true }
+                    Spacer(Modifier.weight(1f))
+                    QuietAction("回答を辞退", onClick = onDismiss)
+                }
+            }
+            if (anyAnswerable && writing) {
                 val hasAnyInput =
                     questions.any { q ->
                         clarifyRequest.canRespond(q.qid) &&
@@ -719,25 +698,27 @@ fun ClarifyBubble(
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
-            TextButton(
-                onClick = { detailsExpanded = !detailsExpanded },
-                modifier =
-                    Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("clarify_details")
-                        .semantics { stateDescription = if (detailsExpanded) "表示中" else "非表示" },
-                shapes = ButtonDefaults.shapes(),
-                colors = ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant),
-                contentPadding = PaddingValues(horizontal = 8.dp),
-            ) {
-                Text("詳細", style = MaterialTheme.typography.labelLarge)
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    imageVector = if (detailsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
+            if (writing || !anyAnswerable) {
+                Spacer(Modifier.height(8.dp))
+                TextButton(
+                    onClick = { detailsExpanded = !detailsExpanded },
+                    modifier =
+                        Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("clarify_details")
+                            .semantics { stateDescription = if (detailsExpanded) "表示中" else "非表示" },
+                    shapes = ButtonDefaults.shapes(),
+                    colors = ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text("詳細", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = if (detailsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
             AnimatedVisibility(visible = detailsExpanded) {
                 Column(
@@ -761,6 +742,23 @@ fun ClarifyBubble(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun QuietAction(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    TextButton(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 48.dp),
+        shapes = ButtonDefaults.shapes(),
+        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+        contentPadding = PaddingValues(horizontal = 8.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelLarge)
     }
 }
 

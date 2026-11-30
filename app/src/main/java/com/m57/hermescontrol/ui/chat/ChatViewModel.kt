@@ -7309,7 +7309,7 @@ class ChatViewModel(
                 ref = boundRef,
                 status = item?.status ?: com.m57.hermescontrol.domain.hermes.AttentionStatus.UNKNOWN,
                 responseEnabled = ref != null && submissionTransport.isReady(ref.scope),
-            )
+            ).withHold()
         var added = false
         val row =
             ChatMessage(role = MessageRole.SYSTEM, content = APPROVAL_MESSAGE_PREFIX + description, approvalInfo = info)
@@ -7319,6 +7319,12 @@ class ChatViewModel(
                     state.messages.indexOfFirst { message ->
                         val old = message.approvalInfo?.ref
                         old == boundRef || (
+                            // A reconnect observes the same unanswered request on a newer socket.
+                            old != null && old.requestId == boundRef.requestId &&
+                                old.session.runtimeId == boundRef.session.runtimeId &&
+                                old.scope.generation < boundRef.scope.generation &&
+                                old.scope.copy(generation = boundRef.scope.generation) == boundRef.scope
+                        ) || (
                             old != null && old.serverRequestId == null &&
                                 old.scope == boundRef.scope && old.session.runtimeId == boundRef.session.runtimeId &&
                                 old.requestId == boundRef.requestId
@@ -7328,7 +7334,13 @@ class ChatViewModel(
                     return@update state.copy(
                         messages =
                             state.messages.mapIndexed { index, message ->
-                                if (index == existing) message.copy(approvalInfo = info) else message
+                                if (index == existing) {
+                                    message.copy(
+                                        approvalInfo = info.copy(decision = message.approvalInfo?.decision),
+                                    )
+                                } else {
+                                    message
+                                }
                             },
                     )
                 }
@@ -7425,14 +7437,15 @@ class ChatViewModel(
                         val item = items[info.ref]
                         message.copy(
                             approvalInfo =
-                                info.copy(
-                                    status = item?.status ?: info.status,
-                                    responseEnabled =
-                                        info.ref?.let {
-                                            it.scope == submissionTransport.configuredScope() &&
-                                                submissionTransport.isReady(it.scope)
-                                        } == true,
-                                ),
+                                info
+                                    .copy(
+                                        status = item?.status ?: info.status,
+                                        responseEnabled =
+                                            info.ref?.let {
+                                                it.scope == submissionTransport.configuredScope() &&
+                                                    submissionTransport.isReady(it.scope)
+                                            } == true,
+                                    ).withHold(),
                         )
                     },
             )
@@ -7485,10 +7498,28 @@ class ChatViewModel(
         runtimeId: String? = null,
     ) {
         val approvals = (result as? Map<*, *>)?.get("approvals") as? List<*> ?: return
-        for (approval in approvals.filterIsInstance<Map<*, *>>()) {
+        val pending = approvals.filterIsInstance<Map<*, *>>()
+        for (approval in pending) {
             handleApprovalRequest(parseApprovalMap(approval, runtimeId), scope)
         }
+        if (scope == null || runtimeId == null) return
+        // The server's list is complete: a request from an earlier socket that is missing has ended.
+        val openIds = pending.mapNotNull { it["request_id"] as? String }.toSet()
+        _uiState.value.messages
+            .mapNotNull { message -> message.approvalInfo?.takeIf { it.held }?.ref }
+            .filter {
+                it.session.runtimeId == runtimeId && it.scope.generation < scope.generation &&
+                    it.requestId !in openIds
+            }.forEach(attentionRepository::expire)
+        refreshAttentionStates()
     }
+
+    private fun ApprovalInfo.withHold(): ApprovalInfo =
+        copy(
+            held =
+                status == com.m57.hermescontrol.domain.hermes.AttentionStatus.UNKNOWN &&
+                    ref != null && !attentionRepository.wasAttempted(ref),
+        )
 
     fun respondToApproval(
         messageId: String,
@@ -7501,6 +7532,20 @@ class ChatViewModel(
                 ?.approvalInfo ?: return
         val ref = approval.ref ?: return
         if (approval.choices?.let { action !in it } == true) return
+        if (approval.status != com.m57.hermescontrol.domain.hermes.AttentionStatus.PENDING) return
+        _uiState.update { state ->
+            state.copy(
+                messages =
+                    state.messages.map { message ->
+                        val info = message.approvalInfo
+                        if (message.id != messageId || info == null) {
+                            message
+                        } else {
+                            message.copy(approvalInfo = info.copy(decision = action))
+                        }
+                    },
+            )
+        }
         viewModelScope.launch(ioDispatcher) {
             attentionRepository.respond(
                 ref = ref,

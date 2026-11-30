@@ -115,6 +115,10 @@ internal fun NativeUiCard(
                                     NativeChoices(spec)
                                 }
 
+                                is RepliesSpec -> {
+                                    NativeReplies(spec, stateKey, persistent)
+                                }
+
                                 is StepsSpec -> {
                                     NativeSteps(spec)
                                 }

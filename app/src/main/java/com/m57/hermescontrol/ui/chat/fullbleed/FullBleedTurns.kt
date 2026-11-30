@@ -46,24 +46,6 @@ sealed interface AgentEntry {
     ) : AgentEntry
 }
 
-internal val AgentEntry.ToolRow.isComputerUse: Boolean
-    get() = message.toolName == "computer_use"
-
-internal fun ChatTurn.Agent.firstComputerUse(): AgentEntry.ToolRow? =
-    entries.firstOrNull { it is AgentEntry.ToolRow && it.isComputerUse } as? AgentEntry.ToolRow
-
-internal fun AgentEntry.ToolRow.isCollapsedTool(
-    firstComputerUse: AgentEntry.ToolRow?,
-    duplicateBrainstormIds: Set<String>,
-): Boolean = if (isComputerUse) this !== firstComputerUse else message.id in duplicateBrainstormIds
-
-internal fun ResponseLedger.activeTurnMessageIds(): Set<String> =
-    responses
-        .singleOrNull { it.id == activeId && it.finishedAt == null && it.authority.terminals.isEmpty() }
-        ?.messageIds
-        .orEmpty()
-        .toSet()
-
 /**
  * Stable content prefix the backend uses for its max-iterations runtime nudge
  * (`handle_max_iterations` in run_agent.py → chat_completion_helpers.py, text
@@ -458,11 +440,8 @@ fun messageIdToLazyIndex(
                             it.message.reasoningText.isNotBlank()
                         }
                 }
-                val computerUse = turn.firstComputerUse()
                 turn.entries.forEach { entry ->
-                    if (entry is AgentEntry.ToolRow && entry.isCollapsedTool(computerUse, duplicateBrainstormIds)) {
-                        return@forEach
-                    }
+                    if (entry is AgentEntry.ToolRow && entry.message.id in duplicateBrainstormIds) return@forEach
                     if (!entry.visibleWhen(expanded)) return@forEach
                     when (entry) {
                         is AgentEntry.Prose -> {
@@ -471,7 +450,7 @@ fun messageIdToLazyIndex(
                         }
 
                         is AgentEntry.ToolRow -> {
-                            if (entry.isComputerUse || BrainstormParser.isBrainstormToolMessage(entry.message)) {
+                            if (BrainstormParser.isBrainstormToolMessage(entry.message)) {
                                 map[entry.message.id] = itemIndex
                             }
                             itemIndex++

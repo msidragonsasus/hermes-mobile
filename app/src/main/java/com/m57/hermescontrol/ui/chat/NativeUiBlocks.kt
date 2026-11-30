@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.m57.hermescontrol.theme.LocalHermesStatusColors
+import com.m57.hermescontrol.ui.common.OptionRow
 import java.time.LocalDate
 import java.time.format.TextStyle
 import java.util.Locale
@@ -198,6 +199,40 @@ internal fun NativeChoices(spec: ChoicesSpec) {
             choicesActionMessage(spec, current)
         }
     }
+}
+
+/** Suggested answers. The tapped one is sent once and stays marked; the rest dim. */
+@Composable
+internal fun NativeReplies(
+    spec: RepliesSpec,
+    stateKey: String,
+    persistent: Boolean,
+) {
+    val host = LocalNativeUiHost.current
+    var chosen by rememberSaveable(stateKey) {
+        mutableStateOf(if (persistent) NativeUiStateStore.peek(stateKey) else null)
+    }
+    val persistence = rememberNativeUiPersistence(stateKey, persistent) { if (chosen == null) chosen = it }
+    val answer = chosen?.takeIf { it in spec.options }
+    NativeHeader(spec.title)
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        spec.options.forEachIndexed { i, option ->
+            OptionRow(
+                label = option,
+                selected = option == answer,
+                enabled = answer == null && host?.canSubmit == true,
+                onClick = {
+                    if (answer == null && host?.canSubmit == true) {
+                        chosen = option
+                        persistence.save(option)
+                        host.submit(option)
+                    }
+                },
+                modifier = Modifier.testTag("${spec.id}-reply-$i"),
+            )
+        }
+    }
+    NativeStorageWarning(persistence.failed)
 }
 
 /** Read-only progress: done (filled check), now (outlined number), todo (faint number). */

@@ -50,7 +50,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.m57.hermescontrol.R
-import com.m57.hermescontrol.botscreen.BotScreenConversationCard
+import com.m57.hermescontrol.botscreen.BotScreenOperationCard
 import com.m57.hermescontrol.data.model.Attachment
 import com.m57.hermescontrol.theme.LocalChatFontScale
 import com.m57.hermescontrol.ui.chat.ChatBubble
@@ -120,6 +120,8 @@ internal fun MainChatTimeline(
             historyAnswer != null && streaming.value.streamingMessage?.isLivePreviewOf(historyAnswer) == true
         }
     }
+    // A recovered ledger can keep an unfinished record; only live work shows the screen card.
+    val showScreenOperation = !turnEnded && state.isConnected && (state.isAgentTyping || awaitingInput)
     val scope = viewModel.renderPlanningScope()
     val activeHasText =
         remember(messages, activeLedger) {
@@ -147,7 +149,7 @@ internal fun MainChatTimeline(
             waiting,
             showsLivePreview,
             state.brainstormsById,
-            turnEnded,
+            showScreenOperation,
         ) {
             planMainChatTimeline(
                 messages,
@@ -157,7 +159,7 @@ internal fun MainChatTimeline(
                 allowReplyActions = !awaitingInput,
                 showsLivePreview = showsLivePreview,
                 brainstormsById = state.brainstormsById,
-                turnEnded = turnEnded,
+                showScreenOperation = showScreenOperation,
             )
         }
     val clarify = state.clarifyRequest
@@ -279,6 +281,10 @@ internal fun MainChatTimeline(
                     if (message != null && search.isActive && message.id in search.matchedIds) search.query else ""
                 val currentMatch = message != null && search.currentMatchId == message.id
                 when {
+                    row.screenOperation != null -> {
+                        BotScreenOperationCard(profile = profileName, operation = row.screenOperation)
+                    }
+
                     message == null -> {
                         MainChatWaitingBubble(listState)
                     }
@@ -289,10 +295,6 @@ internal fun MainChatTimeline(
 
                     message.clarifyInfo != null -> {
                         MainChatClarification(message.clarifyInfo, viewModel)
-                    }
-
-                    row.computerUseRunning != null -> {
-                        BotScreenConversationCard(profile = profileName, running = row.computerUseRunning)
                     }
 
                     row.brainstorm != null -> {

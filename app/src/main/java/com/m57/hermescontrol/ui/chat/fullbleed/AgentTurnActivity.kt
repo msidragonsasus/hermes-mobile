@@ -37,13 +37,10 @@ internal fun ChatTurn.Agent.tabKey(): String =
 internal fun ChatTurn.Agent.reasoningMessage(): ChatMessage? =
     entries.filterIsInstance<AgentEntry.Prose>().firstOrNull { it.message.reasoningText.isNotBlank() }?.message
 
-internal fun AgentEntry.ToolRow.isFoldedTool(): Boolean =
-    !isComputerUse && !BrainstormParser.isBrainstormToolMessage(message)
-
-/** True when the turn has reasoning or tool calls to fold behind the activity row. */
+/** True when the turn has reasoning or non-brainstorm tool calls to fold behind the activity row. */
 internal fun ChatTurn.Agent.hasActivity(): Boolean =
     reasoningMessage() != null ||
-        entries.any { it is AgentEntry.ToolRow && it.isFoldedTool() }
+        entries.any { it is AgentEntry.ToolRow && !BrainstormParser.isBrainstormToolMessage(it.message) }
 
 /**
  * The answer always shows; tool rows fold away until the activity row is opened.
@@ -59,7 +56,7 @@ internal fun AgentEntry.visibleWhen(activityExpanded: Boolean): Boolean =
             activityExpanded ||
                 message.approvalInfo != null ||
                 message.clarifyInfo != null ||
-                !isFoldedTool()
+                BrainstormParser.isBrainstormToolMessage(message)
         }
 
         is AgentEntry.SystemEvent, is AgentEntry.ConnectionEvents -> {

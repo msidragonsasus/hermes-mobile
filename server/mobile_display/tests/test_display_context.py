@@ -55,7 +55,7 @@ class DisplayContextTests(unittest.TestCase):
         source = (REPO / "app/src/main/java/com/m57/hermescontrol/ui/chat/NativeUiInstructions.kt").read_text(encoding="utf-8")
         descriptors = [textwrap.dedent(chunk).strip() for chunk in re.findall(r'"""(.*?)"""', source, re.DOTALL)]
         for version in sorted(display.NATIVE_VERSIONS):
-            filename = "NATIVE_CATALOG.md" if version == "3" else f"NATIVE_CATALOG_V{version}.md"
+            filename = "NATIVE_CATALOG.md" if version == "4" else f"NATIVE_CATALOG_V{version}.md"
             descriptor = (PLUGIN / filename).read_text(encoding="utf-8").strip()
             self.assertIn(descriptor, descriptors)
             self.assertIn(f"Native catalog hermes.native/{version}.", descriptor)
@@ -69,13 +69,13 @@ class DisplayContextTests(unittest.TestCase):
         surfaces = {}
         ctx.register_client_surface = lambda name, note: surfaces.setdefault(name, note)
         plugin.register(ctx)
-        self.assertEqual(set(surfaces), {"mobile-v1", "mobile-v2", "mobile-v3"})
+        self.assertEqual(set(surfaces), {"mobile-v1", "mobile-v2", "mobile-v3", "mobile-v4"})
         hook = ctx.hooks["pre_llm_call"]
         # New client: the core's registered note is sufficient. No unknown-client hook note.
         self.assertIsNone(hook(user_message="show UI", platform="tui"))
         # Old client: the suffix remains the only source of the current-client hook note.
         old = "show UI" + display.START + (PLUGIN / "NATIVE_CATALOG.md").read_text(encoding="utf-8").strip() + display.END
-        self.assertEqual(hook(user_message=old, platform="tui"), {"context": display.native_turn_context("3")})
+        self.assertEqual(hook(user_message=old, platform="tui"), {"context": display.native_turn_context("4")})
         # No surface and no marker never asserts a renderer from history.
         self.assertIsNone(hook(user_message="plain", platform="cli", conversation_history=[old]))
 
@@ -188,16 +188,16 @@ class DisplayContextTests(unittest.TestCase):
 
     def test_previous_and_current_native_catalog_versions_both_select_native(self):
         descriptor = (PLUGIN / "NATIVE_CATALOG.md").read_text(encoding="utf-8").strip()
-        self.assertIn("Native catalog hermes.native/3.", descriptor)
-        for version in ("1", "2", "3"):
-            text = descriptor.replace("hermes.native/3.", f"hermes.native/{version}.")
+        self.assertIn("Native catalog hermes.native/4.", descriptor)
+        for version in ("1", "2", "3", "4"):
+            text = descriptor.replace("hermes.native/4.", f"hermes.native/{version}.")
             result = display.turn_context(user_message="show UI" + display.START + text + display.END)["context"]
             self.assertIn(f"native catalog hermes.native/{version}.", result)
             self.assertNotIn("viz-controls", result)
             # Diagrams go through a component on every native version, never ASCII art.
             self.assertIn("flow when listed, otherwise svg", result)
             self.assertIn("never as ASCII", result)
-        unknown = descriptor.replace("hermes.native/3.", "hermes.native/9.")
+        unknown = descriptor.replace("hermes.native/4.", "hermes.native/9.")
         result = display.turn_context(user_message="show UI" + display.START + unknown + display.END)["context"]
         self.assertNotIn("native catalog hermes.native/9", result)
 
@@ -350,7 +350,7 @@ class NativeHostContractTests(unittest.TestCase):
             self.assertEqual(ctx._manager.invoke_hook("pre_llm_call", user_message="new client", platform="tui"), [])
             self.assertEqual(len(ctx._manager.invoke_hook("pre_llm_call", user_message=mobile_request(), platform="tui")), 1)
             ctx._manager.unload()
-            self.assertNotIn("mobile-v3", client_surfaces())
+            self.assertNotIn("mobile-v4", client_surfaces())
 
     def test_actual_registrar_renderer_and_persistence_container(self):
         ctx = self.context()

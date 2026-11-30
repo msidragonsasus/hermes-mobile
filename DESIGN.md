@@ -318,6 +318,14 @@ existing code. A Material import or a rounded rectangle does not prove complianc
   supports unattached one-off jobs (`単発バイト`) and per-shift `手当・天引`
   adjustments inside `CalendarEditorSheet`.
 
+- 2026-11-30: the chat shows at most one screen card, at the tail, only while a turn operates
+  the screen (`BotScreenOperationCard`): live thumbnail plus what the bot is doing now. Rejected:
+  one card per turn and any 「画面を操作しました」 history. Answers the bot offers use `OptionRow`
+  (clarify and the `replies` component): full-width outlined rows, the chosen one with a strong edge
+  and a check, the rest dimmed. This outline is user-requested and is the exception to the no-outline
+  rule. Approvals ask a plain question, show the reason and the whole operation, and use two equal
+  buttons. Rejected: an unnamed approval, and closing the card when only the connection was lost.
+
 When the user rejects a design, record it here in the same change.
 
 ### Inputs

@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.DesktopWindows
@@ -40,6 +40,7 @@ import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -48,6 +49,8 @@ import com.m57.hermescontrol.NavigationController
 import com.m57.hermescontrol.R
 import com.m57.hermescontrol.data.ws.DisplayIssue
 import com.m57.hermescontrol.theme.LocalConversationStyle
+import com.m57.hermescontrol.theme.LocalHermesStatusColors
+import com.m57.hermescontrol.ui.chat.ChatMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okio.ByteString.Companion.decodeBase64
@@ -107,38 +110,74 @@ internal fun BotScreenPreviewRow(
     }
 }
 
+/** The one live card of a conversation: what the bot sees, and what it is doing right now. */
 @Composable
-internal fun BotScreenConversationCard(
+internal fun BotScreenOperationCard(
     profile: String,
-    running: Boolean,
+    operation: ChatMessage,
 ) {
+    val model = screenViewModel(profile, live = false)
+    val snapshot by model.uiState.collectAsStateWithLifecycle()
+    LifecycleStartEffect(model) {
+        model.showPreview()
+        onStopOrDispose { model.hidePreview() }
+    }
+    // Headless browser work has no screen to look at.
+    if (operation.toolName != COMPUTER_USE && snapshot.status?.running != true) return
+    val action = screenAction(operation)
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         val cardWidth = minOf(maxWidth * 0.88f, LocalConversationStyle.current.maxWidth)
-        VisibleBotScreenPreview(profile, Modifier.widthIn(max = cardWidth)) { _, snapshot, cardModifier ->
-            Surface(
-                modifier = cardModifier.testTag("bot_screen_conversation_card"),
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainer,
-            ) {
-                BotScreenThumbnailRow(
-                    snapshot = snapshot,
-                    title =
-                        stringResource(
-                            if (running) R.string.bot_screen_operating else R.string.bot_screen_operated,
-                        ),
-                    onOpen = { NavigationController.navigateTo(BotScreenKey(profile)) },
-                    trailing = {
+        Surface(
+            onClick = { NavigationController.navigateTo(BotScreenKey(profile)) },
+            modifier = Modifier.width(cardWidth).testTag("bot_screen_operation_card"),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+        ) {
+            Column(Modifier.padding(8.dp)) {
+                if (snapshot.showsThumbnail()) {
+                    BotScreenThumbnail(snapshot.jpegDataUrl, Modifier.fillMaxWidth())
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(Modifier.size(8.dp).background(LocalHermesStatusColors.current.success, CircleShape))
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            text = stringResource(R.string.bot_screen_view),
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelLarge,
+                            text =
+                                action.target?.let { stringResource(action.label, it) }
+                                    ?: stringResource(action.label),
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    },
-                )
+                        Text(
+                            text =
+                                stringResource(
+                                    if (snapshot.suppressed) {
+                                        R.string.bot_screen_preview_hidden
+                                    } else {
+                                        R.string.bot_screen_operating
+                                    },
+                                ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.bot_screen_view),
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
             }
         }
     }
 }
+
+private fun BotScreenUiState.showsThumbnail(): Boolean =
+    status?.running == true && status.supported && status.installed && !suppressed && issue == null
 
 @Composable
 private fun VisibleBotScreenPreview(
@@ -181,11 +220,7 @@ private fun BotScreenThumbnailRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        val status = snapshot.status
-        val showThumbnail =
-            status?.running == true && status.supported && status.installed &&
-                !snapshot.suppressed && snapshot.issue == null
-        BotScreenThumbnail(snapshot.jpegDataUrl.takeIf { showThumbnail })
+        BotScreenThumbnail(snapshot.jpegDataUrl.takeIf { snapshot.showsThumbnail() }, Modifier.width(96.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
             if (subtitle != null) {
@@ -201,7 +236,10 @@ private fun BotScreenThumbnailRow(
 }
 
 @Composable
-private fun BotScreenThumbnail(dataUrl: String?) {
+private fun BotScreenThumbnail(
+    dataUrl: String?,
+    modifier: Modifier,
+) {
     val bitmap =
         if (dataUrl == null) {
             null
@@ -213,8 +251,7 @@ private fun BotScreenThumbnail(dataUrl: String?) {
         }
 
     Box(
-        Modifier
-            .width(96.dp)
+        modifier
             .aspectRatio(1.6f)
             .clip(MaterialTheme.shapes.medium)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),

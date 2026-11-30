@@ -12,7 +12,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import kotlin.math.pow
 
-/** Hermes catalog hermes.native/3 (records stay v:1), not the A2UI wire protocol. No expressions, remote code or action authority. */
+/** Hermes catalog hermes.native/4 (records stay v:1), not the A2UI wire protocol. No expressions, remote code or action authority. */
 internal object NativeUiProtocol {
     const val LANGUAGE = "hermes-ui-v2"
     const val MAX_SOURCE = 64_000
@@ -225,6 +225,15 @@ internal object NativeUiProtocol {
                 require(options.count { it.recommended } <= 1)
                 require(options.map { it.key }.distinct().size == options.size)
                 ChoicesSpec(id, revision, title, note, options, obj.action())
+            }
+
+            "replies" -> {
+                obj.keysOnly(common + setOf("options"))
+                val options = obj.strings("options", 2..5, 40)
+                require(options.none { it.isBlank() })
+                require(options.all { o -> o.none { it.isISOControl() || it.category in lineBreaks } })
+                require(options.distinct().size == options.size)
+                RepliesSpec(id, revision, title, note, options)
             }
 
             "steps" -> {
@@ -532,6 +541,17 @@ internal data class ChoicesSpec(
     val action: String? = null,
 ) : NativeUiSpec {
     override val kind = "choices"
+}
+
+/** A question with ready answers; a tap sends the answer as the user's next message. */
+internal data class RepliesSpec(
+    override val id: String,
+    override val revision: Int,
+    override val title: String,
+    override val note: String,
+    val options: List<String>,
+) : NativeUiSpec {
+    override val kind = "replies"
 }
 
 internal data class StepItem(
