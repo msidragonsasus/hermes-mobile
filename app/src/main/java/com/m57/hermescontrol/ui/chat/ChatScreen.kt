@@ -119,6 +119,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private const val TURN_END_SYNC_DELAY_MS = 600L
 private const val SESSION_SYNC_INTERVAL_MS = 30_000L
 
 internal fun acceptedSaveDestination(
@@ -349,7 +350,11 @@ fun ChatScreen(
             return@LaunchedEffect
         }
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            if (!isMainProfile) {
+            if (isMainProfile) {
+                // A turn just ended: bind its live bubbles to their stored rows right away.
+                delay(TURN_END_SYNC_DELAY_MS)
+                viewModel.syncCurrentSession(includeSubagents = false)
+            } else {
                 viewModel.syncCurrentSession()
                 viewModel.fetchContextUsage()
             }

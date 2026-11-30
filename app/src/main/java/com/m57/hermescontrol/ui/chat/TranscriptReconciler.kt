@@ -47,7 +47,25 @@ internal fun reconcileTranscript(
             queue.boundIds,
         )
     val steers = reconcileSteerInputs(queue.state, transcript, target, session, raw.filterNot { it.isQueuedPrompt })
-    return if (queue.waiting.isEmpty()) steers else steers.copy(messages = steers.messages + queue.waiting)
+    val settled =
+        if (latest && offset == 0 && !older) {
+            val discarded =
+                steers.responseLedger.queuedTranscriptInputs
+                    .filter { it.discarded }
+                    .map { it.bubbleId }
+            settleTranscript(
+                steers,
+                target,
+                session,
+                raw.filterNot { it.isQueuedPrompt },
+                live = input.isAgentTyping || input.responseStatusUnknown || input.awaitsUserInput(),
+                running = setOfNotNull(recoveringReply?.id),
+                pinned = discarded.toSet(),
+            )
+        } else {
+            steers
+        }
+    return if (queue.waiting.isEmpty()) settled else settled.copy(messages = settled.messages + queue.waiting)
 }
 
 private fun reconcileOrdinaryTranscript(
@@ -704,9 +722,10 @@ private fun reconcileOrdinaryTranscript(
         }
     val toolAnswerIds = recoveredToolAnswerIds(page.subList(0, mapped.size), visible, foldedLedger)
     val serverTimes =
-        permittedWithPositions.mapNotNull { (message, position, _) ->
-            position?.let { raw[it].timestampEpochMs }?.let { message.id to it }
-        }.toMap()
+        permittedWithPositions
+            .mapNotNull { (message, position, _) ->
+                position?.let { raw[it].timestampEpochMs }?.let { message.id to it }
+            }.toMap()
     val queuePositions = foldedLedger.queuedTranscriptInputs.mapTo(HashSet()) { it.bubbleId } + queuedBubbleIds
     return state.copy(
         messages = placeUnmatchedCachedRows(visible, serverTimes, foldedLedger.aliases.values.toSet(), queuePositions),
@@ -737,9 +756,10 @@ private fun placeUnmatchedCachedRows(
         val local = ordered[index]
         if (isServerRow(local)) continue
         if (local.id !in queuedBubbleIds && local.displayKind != "steer" && local.timestamp > 0) {
-            val slot = (localBoundary until index).firstOrNull {
-                serverTimes[ordered[it].id]?.let { timestamp -> timestamp > local.timestamp } == true
-            }
+            val slot =
+                (localBoundary until index).firstOrNull {
+                    serverTimes[ordered[it].id]?.let { timestamp -> timestamp > local.timestamp } == true
+                }
             if (slot != null) {
                 ordered.removeAt(index)
                 ordered.add(slot, local)
@@ -1127,7 +1147,7 @@ private fun rewriteSeen(raw: List<SessionMessage>): Boolean {
 private const val REWRITE_CLOCK_STEP_MS = 60 * 1000L
 
 /** The row of a [canonicalMessageId] for this target and session, or null. */
-private fun canonicalRowOf(
+internal fun canonicalRowOf(
     id: String,
     target: String,
     session: String,
@@ -1347,7 +1367,10 @@ private fun foldUnprovenLocalTurns(
                 }
             val match =
                 recoveredFinal
-                    ?: approvalFinal?.takeIf { it in available && local.foldsLosslesslyInto(it, traceKeptElsewhere = true) }
+                    ?: approvalFinal?.takeIf {
+                        it in available &&
+                            local.foldsLosslesslyInto(it, traceKeptElsewhere = true)
+                    }
                     ?: available.firstOrNull { server ->
                         val uniqueCall =
                             local.toolCallId.isNotBlank() && server.toolCallId == local.toolCallId &&

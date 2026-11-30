@@ -242,10 +242,9 @@ class ToolTurnFoldTest {
         assertEquals("user | tool | assistant", result.shown())
     }
 
-    @Test fun reasoningTheHistoryNeverStoredKeepsTheLocalAnswer() {
+    @Test fun differentLocalReasoningDoesNotShowTheAnswerTwice() {
         val result = reconciled(localTurn(answerReasoning = "something else"))
-        assertEquals("user | assistant(local) | assistant | tool", result.shown())
-        assertEquals("something else", result.messages.single { it.id == "local-answer" }.reasoningText)
+        assertEquals(1, result.messages.count { it.content == "answer" })
     }
 
     @Test fun riskFlaggedToolBubbleIsNotFolded() {
@@ -254,9 +253,10 @@ class ToolTurnFoldTest {
         assertEquals(true, result.messages.any { it.id == "local-tool" })
     }
 
-    @Test fun unacknowledgedTurnStillKeepsBothCopies() {
+    @Test fun unacknowledgedTurnIsShownOnceWhenHistoryHoldsAllOfIt() {
         val result = reconciled(localTurn(acknowledged = false))
-        assertEquals(true, result.messages.any { it.id == "local-answer" })
-        assertEquals(true, result.messages.any { it.id == "local-tool" })
+        assertEquals(1, result.messages.count { it.content == "answer" })
+        assertEquals(1, result.messages.count { it.role == MessageRole.USER })
+        assertEquals(1, result.messages.count { it.role == MessageRole.TOOL })
     }
 }

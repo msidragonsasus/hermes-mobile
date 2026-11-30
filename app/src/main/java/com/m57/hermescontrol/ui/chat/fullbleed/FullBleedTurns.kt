@@ -83,7 +83,8 @@ private fun ChatMessage.isPlainUserTurn(): Boolean =
 
 private fun ResponseLedger.followUpUserIds(): Set<String> =
     responses.filter { it.serverFollowUp }.flatMapTo(mutableSetOf()) { it.userIds } +
-        queuedTranscriptInputs.filter { it.replacementRowId == null && !it.discarded }.map { it.bubbleId }
+        queuedTranscriptInputs.filter { it.replacementRowId == null && !it.discarded }.map { it.bubbleId } -
+        serverOrderedUserIds
 
 /**
  * Keep every response's assistant/tool entries directly under its own user message

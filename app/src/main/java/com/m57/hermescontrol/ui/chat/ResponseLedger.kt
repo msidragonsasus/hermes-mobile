@@ -61,6 +61,8 @@ data class ResponseLedger(
     val stoppedSteerIds: Set<String> = emptySet(),
     /** Idle was confirmed. These inputs still participate in transcript matching. */
     val settledSteerIds: Set<String> = emptySet(),
+    /** User rows whose turns are finished on the server's page; their order needs no local repair. */
+    @Transient val serverOrderedUserIds: Set<String> = emptySet(),
     /** REST may observe the same final answer before the live terminal is delivered. */
     @Transient val approvalHistoryAnswer: ApprovalHistoryAnswer? = null,
 ) {

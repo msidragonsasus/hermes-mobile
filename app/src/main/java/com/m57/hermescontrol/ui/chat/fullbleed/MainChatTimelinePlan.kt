@@ -45,6 +45,43 @@ internal fun ChatMessage.isMainChatSearchable(): Boolean =
         else -> false
     }
 
+/**
+ * Between two syncs a live bubble and its stored row can be in the list together. Show one of them
+ * now; the next reconciliation binds them. Only the tail is checked and one row hides one bubble.
+ */
+internal fun hideEchoes(messages: List<ChatMessage>): List<ChatMessage> {
+    val start = (messages.size - ECHO_TAIL).coerceAtLeast(0)
+    val tail = messages.subList(start, messages.size)
+
+    fun comparable(message: ChatMessage) =
+        message.displayKind == null && message.approvalInfo == null && message.clarifyInfo == null &&
+            message.content.isNotBlank() && (message.role == MessageRole.USER || message.role == MessageRole.ASSISTANT)
+
+    fun body(message: ChatMessage) = RichAnswerPrompt.visibleText(message.content).filterNot(Char::isWhitespace)
+    val stored =
+        tail.filter { it.id.startsWith("canonical:") && comparable(it) }.map { it to body(it) }.toMutableList()
+    if (stored.isEmpty()) return messages
+    val hidden = mutableSetOf<String>()
+    for (local in tail) {
+        if (!liveBubbleId.matches(local.id) || !comparable(local)) continue
+        val text = body(local)
+        val echo =
+            stored.firstOrNull { (row, rowText) ->
+                row.role == local.role && rowText == text &&
+                    row.timestamp in (local.timestamp - ECHO_SKEW_MS)..(local.timestamp + ECHO_WINDOW_MS)
+            } ?: continue
+        stored.remove(echo)
+        // The live bubble may hold files or reasoning the stored row does not.
+        hidden += echo.first.id
+    }
+    return if (hidden.isEmpty()) messages else messages.filterNot { it.id in hidden }
+}
+
+private const val ECHO_TAIL = 80
+private const val ECHO_SKEW_MS = 60_000L
+private const val ECHO_WINDOW_MS = 60 * 60 * 1000L
+private val liveBubbleId = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
 /** The newest screen tool call of the unfinished response. Finished turns have none. */
 internal fun activeScreenOperation(
     messages: List<ChatMessage>,
@@ -73,7 +110,7 @@ internal fun planMainChatTimeline(
     brainstormsById: Map<String, BrainstormSnapshot> = emptyMap(),
     showScreenOperation: Boolean = false,
 ): List<MainChatRow> {
-    val turns = groupIntoTurnsWithStreaming(messages, streamingSlot, ledger, showsLivePreview)
+    val turns = groupIntoTurnsWithStreaming(hideEchoes(messages), streamingSlot, ledger, showsLivePreview)
     val duplicateBrainstormIds = BrainstormParser.duplicateBrainstormMessageIds(turns)
     val mergedBrainstorms = BrainstormParser.collectMergedFromMessages(messages, brainstormsById)
     val actionLedger =
