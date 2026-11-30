@@ -10473,6 +10473,7 @@ class ChatViewModelTest {
         viewModel: ChatViewModel,
         requestId: String? = "request-1",
         runtimeId: String? = "session-123",
+        choices: List<String>? = listOf("once", "session", "always", "deny"),
     ): ChatMessage {
         mockScopedEvents.emit(
             ScopedWsEvent(
@@ -10484,7 +10485,7 @@ class ChatViewModelTest {
                     patternKeys = listOf("shell:test"),
                     sessionId = runtimeId,
                     requestId = requestId,
-                    choices = listOf("once", "session", "always", "deny"),
+                    choices = choices,
                 ),
             ),
         )
@@ -10596,7 +10597,7 @@ class ChatViewModelTest {
         runTest {
             val (vm, _) = createViewModelWithSession()
             val row = observeApproval(vm)
-            for (choice in listOf("session", "always", "approve", "unknown")) vm.respondToApproval(row.id, choice)
+            for (choice in listOf("session", "approve", "unknown")) vm.respondToApproval(row.id, choice)
             advanceUntilIdle()
             coVerify(exactly = 0) { attentionTransport.respondApproval(any(), any()) }
             assertEquals(
@@ -10609,6 +10610,23 @@ class ChatViewModelTest {
             vm.respondToApproval(row.id, "deny")
             advanceUntilIdle()
             coVerify(exactly = 1) { attentionTransport.respondApproval(row.approvalInfo!!.ref!!, "deny") }
+        }
+
+    @Test
+    fun testApprovalResponse_alwaysIsSentOnlyWhenTheServerOffersIt() =
+        runTest {
+            val (vm, _) = createViewModelWithSession()
+            for ((id, choices) in listOf("restricted" to listOf("once", "deny"), "legacy" to null)) {
+                val row = observeApproval(vm, requestId = id, choices = choices)
+                vm.respondToApproval(row.id, "always")
+            }
+            advanceUntilIdle()
+            coVerify(exactly = 0) { attentionTransport.respondApproval(any(), any()) }
+
+            val offered = observeApproval(vm, requestId = "offered")
+            vm.respondToApproval(offered.id, "always")
+            advanceUntilIdle()
+            coVerify(exactly = 1) { attentionTransport.respondApproval(offered.approvalInfo!!.ref!!, "always") }
         }
 
     @Test

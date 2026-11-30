@@ -55,4 +55,8 @@
     <string name="approval_show_less">Show less</string>
     <string name="approval_closed_allowed">allowed</string>
     <string name="approval_closed_denied">rejected</string>
+    <string name="approval_always">Always allow</string>
+    <string name="approval_always_title">Always allow this?</string>
+    <string name="approval_always_body">From now on this bot runs operations of this kind in every conversation without asking:</string>
+    <string name="approval_closed_always">always allowed</string>
 </resources>

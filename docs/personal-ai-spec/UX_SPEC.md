@@ -278,7 +278,8 @@ keiyaのパスワードは接続先とプロファイルごとに保存でき、
 - Modify
 - Approve once
 
-v1ではsession/always許可をUIとtransportの両方で禁止し、once/denyだけを許可する。
+session許可はUIに出さない。always許可は2026-12-01の利用者の指示で追加し、サーバーがその要求に提示した場合だけ、
+対象の種類を示す確認ダイアログの後に送る。既定の選択にはしない。
 Modifyは安全に対応できる編集・再確認導線であり、専用endpointの存在を仮定しない。
 未対応なら理由付きdisabled。編集だけで元要求を許可しない。
 カードは元server/profile/session/request IDへ固定し、解決ACKまでRespondingを保持する。

@@ -173,7 +173,8 @@ internal fun BotScreenOperationContent(
                         )
                         Text(
                             text =
-                                action.target?.let { stringResource(action.label, it) }
+                                action.intent
+                                    ?: action.target?.let { stringResource(action.label, it) }
                                     ?: stringResource(action.label),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

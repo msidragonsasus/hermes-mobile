@@ -259,7 +259,7 @@ private fun FactLabel(text: String) {
     Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** Thumb-reach decisions: once/deny only (UX_SPEC §6). Editing is not offered by this transport. */
+/** Thumb-reach decisions: once/deny, and always when the server offers it (UX_SPEC §6). Editing is not offered by this transport. */
 @Composable
 private fun ApprovalDecisionBar(
     item: AttentionItem,
@@ -286,6 +286,15 @@ private fun ApprovalDecisionBar(
             ) {
                 Text(stringResource(R.string.attention_once))
             }
+        }
+        if (item.details?.approvalChoices?.contains("always") == true) {
+            AlwaysAllowButton(
+                rules = item.details.patterns,
+                operation = item.details.action ?: item.title,
+                enabled = canRespond,
+                onConfirm = { onApprove("always") },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         Text(
             stringResource(R.string.attention_modify_unsupported),

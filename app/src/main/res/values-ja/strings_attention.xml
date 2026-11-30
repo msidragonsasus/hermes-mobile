@@ -55,4 +55,8 @@
     <string name="approval_show_less">たたむ</string>
     <string name="approval_closed_allowed">許可しました</string>
     <string name="approval_closed_denied">拒否しました</string>
+    <string name="approval_always">常に許可</string>
+    <string name="approval_always_title">今後も確認なしで許可しますか？</string>
+    <string name="approval_always_body">このボットは今後、どの会話でも次の種類の操作を確認なしで実行します。</string>
+    <string name="approval_closed_always">常に許可</string>
 </resources>

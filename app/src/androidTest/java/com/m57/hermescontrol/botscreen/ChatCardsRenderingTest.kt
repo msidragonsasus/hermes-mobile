@@ -94,7 +94,16 @@ class ChatCardsRenderingTest {
 
     @Test
     fun approvalAndQuestionCardsRender() {
-        val approval = ApprovalInfo("rm -rf build/output", "recursive delete", null, ref = ref, responseEnabled = true)
+        val approval =
+            ApprovalInfo(
+                "rm -rf build/output",
+                "recursive delete",
+                listOf("recursive delete"),
+                choices = listOf("once", "session", "always", "deny"),
+                ref = ref,
+                responseEnabled = true,
+            )
+        val answers = mutableListOf<String>()
         val question =
             ClarifyUi(
                 text = "どちらを出しますか。",
@@ -110,7 +119,7 @@ class ChatCardsRenderingTest {
                     Modifier.testTag("cards").background(MaterialTheme.colorScheme.background).padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    ApprovalRequestCard(approval, {})
+                    ApprovalRequestCard(approval, { answers += it })
                     ClarifyBubble(question, {}, {}, {})
                 }
             }
@@ -118,5 +127,9 @@ class ChatCardsRenderingTest {
         compose.onNodeWithTag("approval_card_once").assertIsDisplayed()
         compose.onNodeWithText("アクチュアリーで出す").assertIsDisplayed()
         save("card-approval")
+        compose.onNodeWithTag("approval_always").performClick()
+        compose.runOnIdle { assertEquals(emptyList<String>(), answers) }
+        compose.onNodeWithTag("approval_always_confirm").performClick()
+        compose.runOnIdle { assertEquals(listOf("always"), answers) }
     }
 }

@@ -33,6 +33,13 @@ class ScreenOperationTest {
     }
 
     @Test
+    fun theBotsOwnDescriptionIsOneBoundedLine() {
+        val described = action("browser_scroll", """{"direction":"down","intent":"記事を\n下へ読んでいます"}""")
+        assertEquals("記事を 下へ読んでいます", described.intent)
+        assertEquals(R.string.bot_screen_action_scroll, described.label)
+    }
+
+    @Test
     fun approvalHeadlineNamesTheKindOfOperation() {
         assertEquals(R.string.approval_ask_delete, approvalHeadline("rm -rf build", "recursive delete"))
         assertEquals(R.string.approval_ask_screen, approvalHeadline("computer_use: click", null))

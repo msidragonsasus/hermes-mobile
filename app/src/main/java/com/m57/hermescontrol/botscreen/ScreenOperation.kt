@@ -16,9 +16,11 @@ internal const val COMPUTER_USE = "computer_use"
 internal data class ScreenAction(
     @param:StringRes val label: Int,
     val target: String? = null,
+    /** The bot's own one-line description; preferred over [label] when present. */
+    val intent: String? = null,
 )
 
-/** What the bot is doing, in one line. Typed text, keys and full URLs are never shown. */
+/** What the bot is doing, in one line. Typed text, keys and full URLs are never read from the arguments. */
 internal fun screenAction(operation: ChatMessage): ScreenAction {
     val args =
         runCatching { Json.parseToJsonElement(operation.content) as? JsonObject }
@@ -34,7 +36,18 @@ internal fun screenAction(operation: ChatMessage): ScreenAction {
 
     val verb =
         if (operation.toolName == COMPUTER_USE) text("action") else operation.toolName?.removePrefix("browser_")
-    return when (verb) {
+    val intent =
+        text("intent")?.replace(whitespace, " ")?.take(120)
+    return describe(verb, ::text).copy(intent = intent)
+}
+
+private val whitespace = Regex("\\s+")
+
+private fun describe(
+    verb: String?,
+    text: (String) -> String?,
+): ScreenAction =
+    when (verb) {
         "click", "double_click", "right_click", "middle_click" -> {
             ScreenAction(R.string.bot_screen_action_click)
         }
@@ -81,4 +94,3 @@ internal fun screenAction(operation: ChatMessage): ScreenAction {
             ScreenAction(R.string.bot_screen_action_generic)
         }
     }
-}

@@ -10,9 +10,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
@@ -230,17 +233,85 @@ fun ApprovalRequestCard(
                     }
                 }
             }
-            if (openDetails != null) {
-                TextButton(
-                    onClick = openDetails,
-                    shapes = ButtonDefaults.shapes(),
-                    colors = ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant),
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                ) {
-                    Text(stringResource(R.string.attention_details_short))
+            val offersAlways = !ended && info.choices?.contains("always") == true
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement =
+                    if (offersAlways && openDetails != null) Arrangement.SpaceBetween else Arrangement.Center,
+            ) {
+                if (offersAlways) {
+                    AlwaysAllowButton(
+                        rules = info.patternKeys,
+                        operation = summary,
+                        enabled = canRespond,
+                        onConfirm = { onRespond("always") },
+                    )
+                }
+                if (openDetails != null) {
+                    TextButton(
+                        onClick = openDetails,
+                        shapes = ButtonDefaults.shapes(),
+                        colors = ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant),
+                    ) {
+                        Text(stringResource(R.string.attention_details_short))
+                    }
                 }
             }
         }
+    }
+}
+
+/** A lasting permission. Nothing is sent until the dialog has named what it will cover. */
+@Composable
+internal fun AlwaysAllowButton(
+    rules: List<String>?,
+    operation: String?,
+    enabled: Boolean,
+    onConfirm: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var confirming by rememberSaveable { mutableStateOf(false) }
+    TextButton(
+        onClick = { confirming = true },
+        enabled = enabled,
+        shapes = ButtonDefaults.shapes(),
+        modifier = modifier.heightIn(min = 48.dp).testTag("approval_always"),
+    ) {
+        Text(stringResource(R.string.approval_always))
+    }
+    if (confirming) {
+        val covered = rules?.filter(String::isNotBlank)?.distinct()?.takeIf { it.isNotEmpty() }
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text(stringResource(R.string.approval_always_title)) },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(LocalSpacing.current.sm),
+                ) {
+                    Text(stringResource(R.string.approval_always_body))
+                    ApprovalOperationBlock(covered?.joinToString("\n") ?: operation.orEmpty())
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirming = false
+                        onConfirm()
+                    },
+                    enabled = enabled,
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.testTag("approval_always_confirm"),
+                ) {
+                    Text(stringResource(R.string.approval_always))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirming = false }, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
     }
 }
 
@@ -304,6 +375,7 @@ private fun ClosedApprovalLine(
                 AttentionStatus.CONFIRMED -> {
                     when (decision) {
                         "once" -> R.string.approval_closed_allowed
+                        "always" -> R.string.approval_closed_always
                         "deny" -> R.string.approval_closed_denied
                         else -> R.string.attention_closed_confirmed
                     }

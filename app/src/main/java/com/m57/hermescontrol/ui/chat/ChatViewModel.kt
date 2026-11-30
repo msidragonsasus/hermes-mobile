@@ -7525,13 +7525,14 @@ class ChatViewModel(
         messageId: String,
         action: String,
     ) {
-        if (action !in setOf("once", "deny")) return
+        if (action !in setOf("once", "always", "deny")) return
+        // A lasting permission needs the server's own offer for this exact request.
         val approval =
             _uiState.value.messages
                 .firstOrNull { it.id == messageId }
                 ?.approvalInfo ?: return
         val ref = approval.ref ?: return
-        if (approval.choices?.let { action !in it } == true) return
+        if (approval.choices?.let { action !in it } ?: (action == "always")) return
         if (approval.status != com.m57.hermescontrol.domain.hermes.AttentionStatus.PENDING) return
         _uiState.update { state ->
             state.copy(
