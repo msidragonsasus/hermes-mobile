@@ -319,7 +319,8 @@ existing code. A Material import or a rounded rectangle does not prove complianc
   adjustments inside `CalendarEditorSheet`.
 
 - 2026-11-30: the chat shows at most one screen card, at the tail, only while a turn operates
-  the screen (`BotScreenOperationCard`): live thumbnail plus what the bot is doing now. Rejected:
+  the screen (`BotScreenOperationCard`): round icon, name and one line of what the
+  bot does now, live thumbnail, then one full-width open button. Rejected:
   one card per turn and any 「画面を操作しました」 history. Answers the bot offers use `OptionRow`
   (clarify and the `replies` component): full-width outlined rows, the chosen one with a strong edge
   and a check, the rest dimmed. This outline is user-requested and is the exception to the no-outline

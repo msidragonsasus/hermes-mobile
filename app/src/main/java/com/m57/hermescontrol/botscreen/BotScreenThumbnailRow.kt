@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +21,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.DesktopWindows
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -40,6 +44,7 @@ import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -125,51 +130,77 @@ internal fun BotScreenOperationCard(
     // Headless browser work has no screen to look at.
     if (operation.toolName != COMPUTER_USE && snapshot.status?.running != true) return
     val action = screenAction(operation)
+    val browser = operation.toolName != COMPUTER_USE
+    val open = { NavigationController.navigateTo(BotScreenKey(profile)) }
+    val openLabel =
+        stringResource(if (browser) R.string.bot_screen_open_browser else R.string.bot_screen_open_screen)
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         val cardWidth = minOf(maxWidth * 0.88f, LocalConversationStyle.current.maxWidth)
         Surface(
-            onClick = { NavigationController.navigateTo(BotScreenKey(profile)) },
             modifier = Modifier.width(cardWidth).testTag("bot_screen_operation_card"),
-            shape = MaterialTheme.shapes.large,
+            shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainer,
         ) {
-            Column(Modifier.padding(8.dp)) {
-                if (snapshot.showsThumbnail()) {
-                    BotScreenThumbnail(snapshot.jpegDataUrl, Modifier.fillMaxWidth())
-                }
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.semantics(mergeDescendants = true) {},
                 ) {
-                    Box(Modifier.size(8.dp).background(LocalHermesStatusColors.current.success, CircleShape))
+                    Box(
+                        Modifier.size(48.dp).background(LocalHermesStatusColors.current.infoContainer, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (browser) Icons.Outlined.Language else Icons.Outlined.DesktopWindows,
+                            contentDescription = null,
+                            tint = LocalHermesStatusColors.current.info,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
                     Column(Modifier.weight(1f)) {
+                        Text(
+                            stringResource(if (browser) R.string.bot_screen_browser else R.string.bot_screen_title),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                         Text(
                             text =
                                 action.target?.let { stringResource(action.label, it) }
                                     ?: stringResource(action.label),
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 2,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text =
-                                stringResource(
-                                    if (snapshot.suppressed) {
-                                        R.string.bot_screen_preview_hidden
-                                    } else {
-                                        R.string.bot_screen_operating
-                                    },
-                                ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
-                    Text(
-                        text = stringResource(R.string.bot_screen_view),
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelLarge,
+                }
+                if (snapshot.showsThumbnail()) {
+                    BotScreenThumbnail(
+                        snapshot.jpegDataUrl,
+                        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).clickable(
+                            onClickLabel = openLabel,
+                            role = Role.Button,
+                            onClick = open,
+                        ),
                     )
+                } else if (snapshot.suppressed) {
+                    Text(
+                        stringResource(R.string.bot_screen_preview_hidden),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                FilledTonalButton(
+                    onClick = open,
+                    shapes = ButtonDefaults.shapes(),
+                    colors =
+                        ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                    Text(openLabel, style = MaterialTheme.typography.titleMedium)
                 }
             }
         }

@@ -55,7 +55,6 @@
     <string name="bot_screen_control_taken">別のユーザーが操作を引き継いだため、配信が切断されました</string>
     <string name="bot_screen_ticket_expired">画面へのアクセスを更新できませんでした</string>
     <string name="bot_screen_not_allowed">ゲートウェイが画面へのアクセスを拒否しました</string>
-    <string name="bot_screen_operating">画面を操作中</string>
     <string name="bot_screen_view">見る</string>
     <string name="bot_screen_action_click">クリックしています</string>
     <string name="bot_screen_action_type">文字を入力しています</string>
@@ -67,4 +66,7 @@
     <string name="bot_screen_action_open_site">%1$s を開いています</string>
     <string name="bot_screen_action_look">画面を確認しています</string>
     <string name="bot_screen_action_generic">画面で作業しています</string>
+    <string name="bot_screen_browser">ブラウザー</string>
+    <string name="bot_screen_open_browser">ブラウザーを開く</string>
+    <string name="bot_screen_open_screen">画面を開く</string>
 </resources>
