@@ -96,6 +96,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "ChatViewModel"
 private const val MESSAGE_PAGE_SIZE = 150
+private const val SLOW_RECONCILE_MS = 250L
 
 private data class PreparedAttachment(
     val attachment: Attachment,
@@ -6748,7 +6749,15 @@ class ChatViewModel(
         val stream = _streamingState.value
         val recoveringReply =
             if (state.responseStatusUnknown) stream.streamingMessage ?: stream.finalizedMessage else null
-        return reconcileTranscript(state, target, session, incoming, offset, latest, recoveringReply = recoveringReply)
+        val started = System.nanoTime()
+        val result =
+            reconcileTranscript(state, target, session, incoming, offset, latest, recoveringReply = recoveringReply)
+        val tookMs = (System.nanoTime() - started) / 1_000_000
+        if (tookMs > SLOW_RECONCILE_MS) {
+            // Sizes only; this runs on the main thread and must stay short.
+            Log.w(TAG, "Slow transcript reconcile: ${tookMs}ms, rows=${state.messages.size}, page=${incoming.size}")
+        }
+        return result
     }
 
     private fun clearRecoveredLiveReply() {

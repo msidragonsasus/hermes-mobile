@@ -655,15 +655,38 @@ private fun reconcileOrdinaryTranscript(
             if (alias != null && messages.any { it.id == alias }) canonical.copy(id = alias) else canonical
         }
 
+    // This weave runs on the main thread. A rewritten page makes every row new, so positions and
+    // owners are looked up, never searched, for each of them.
+    val slots = HashMap<String, Int>(ordered.size * 2)
+    val lastSlots = HashMap<String, Int>(ordered.size * 2)
+
+    fun indexFrom(start: Int) {
+        // Rows before [start] keep their slots; a duplicated id keeps its first one.
+        for (at in start until ordered.size) {
+            val id = ordered[at].id
+            if ((slots[id] ?: Int.MAX_VALUE) >= start) slots[id] = Int.MAX_VALUE
+            lastSlots[id] = at
+        }
+        for (at in start until ordered.size) {
+            val id = ordered[at].id
+            if (slots.getValue(id) == Int.MAX_VALUE) slots[id] = at
+        }
+    }
+    indexFrom(0)
+    val ownersByAddress = HashMap<Long, ResponseRecord?>()
+    for (response in ledger.responses) {
+        for (address in response.canonicalRowIds.toSet()) {
+            ownersByAddress[address] = if (address in ownersByAddress) null else response
+        }
+    }
+
     fun anchor(row: ChatMessage): IntRange? {
-        val exact = ordered.indexOfFirst { it.id == row.id }
-        if (exact >= 0) return exact..exact
-        val address = allAddressesById[row.id] ?: return null
-        val response = ledger.responses.singleOrNull { address in it.canonicalRowIds } ?: return null
-        val ids = (response.messageIds + response.userIds).toSet()
-        val positions = ordered.indices.filter { ordered[it].id in ids }
-        if (positions.isEmpty()) return null
-        return positions.first()..positions.last()
+        slots[row.id]?.let { return it..it }
+        val response = allAddressesById[row.id]?.let(ownersByAddress::get) ?: return null
+        val ids = response.messageIds + response.userIds
+        val first = ids.mapNotNull(slots::get).minOrNull() ?: return null
+        val last = ids.mapNotNull(lastSlots::get).maxOrNull() ?: first
+        return first..last
     }
     // The running turn's remaining rows stay above a discarded input. The next user turn starts below it.
     val discardedQueueBoundaries =
@@ -680,11 +703,13 @@ private fun reconcileOrdinaryTranscript(
             }.toMap()
     // Weave each genuinely new row into the explicit page order using proven
     // row/response anchors. Never order USER or assistant boundaries by a clock.
+    val pageIndex = HashMap<String, Int>(page.size * 2)
+    page.forEachIndexed { at, row -> pageIndex.putIfAbsent(row.id, at) }
     for (row in permitted) {
-        if (ordered.any { it.id == row.id }) continue
-        val index = page.indexOfFirst { it.id == row.id }
-        val before = page.take(index).asReversed().firstNotNullOfOrNull(::anchor)
-        val after = page.drop(index + 1).firstNotNullOfOrNull(::anchor)
+        if (row.id in slots) continue
+        val index = pageIndex[row.id] ?: -1
+        val before = (index - 1 downTo 0).firstNotNullOfOrNull { anchor(page[it]) }
+        val after = (index + 1 until page.size).firstNotNullOfOrNull { anchor(page[it]) }
         val ownedBlock = if (row.role != MessageRole.USER) anchor(row) else null
         val slot =
             if (ownedBlock != null) {
@@ -702,6 +727,7 @@ private fun reconcileOrdinaryTranscript(
             }
         }
         ordered.add(placed, row)
+        indexFrom(placed)
     }
     val (foldedMessages, foldedLedger) =
         foldUnprovenLocalTurns(
