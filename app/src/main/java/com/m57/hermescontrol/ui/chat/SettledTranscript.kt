@@ -60,7 +60,12 @@ internal fun settleTranscript(
 
     val from = addressed.minOf { it.timestampEpochMs!! }
     val until = if (live) addressed[settledEnd].timestampEpochMs!! else Long.MAX_VALUE
-    val coverage = SettledCoverage(settledShown.map { (at, message) -> addressed[at].timestampEpochMs!! to message })
+    val coverage =
+        SettledCoverage(
+            settledShown.map { (at, message) ->
+                SettledRow(addressed[at].timestampEpochMs!!, message, addressed[at].displayContentText)
+            },
+        )
 
     val before = mutableListOf<ChatMessage>()
     val leftovers = mutableListOf<ChatMessage>()
@@ -153,19 +158,32 @@ internal fun settleTranscript(
     )
 }
 
+/** A displayed page row. [source] is its stored text, which still has the file lines a bubble hides. */
+private class SettledRow(
+    val time: Long,
+    val message: ChatMessage,
+    val source: String,
+)
+
 /** Answers whether the displayed page rows already hold everything a local copy says. */
 private class SettledCoverage(
-    rows: List<Pair<Long, ChatMessage>>,
+    rows: List<SettledRow>,
 ) {
-    private val users = rows.filter { it.second.role == MessageRole.USER }.toMutableList()
+    private val users =
+        rows
+            .filter { it.message.role == MessageRole.USER }
+            .mapTo(mutableListOf()) { Reply(it.time, listOf(compact(it.message.content)), it.message) }
     private val replies =
         rows
-            .filter { it.second.role == MessageRole.ASSISTANT }
-            .map { (time, message) -> Reply(time, compact(message.content), message) }
-            .filter { it.body.isNotEmpty() }
+            .filter { it.message.role == MessageRole.ASSISTANT }
+            .map { row ->
+                // A live copy can still hold the file lines that the stored row shows as files.
+                val bodies = listOf(row.source, row.message.content).map(::compact).filter { it.isNotEmpty() }
+                Reply(row.time, bodies.distinct().sortedByDescending { it.length }, row.message)
+            }.filter { it.bodies.isNotEmpty() }
     private val toolCalls =
-        rows.mapNotNullTo(HashSet()) { (_, message) ->
-            message.toolCallId.takeIf { message.role == MessageRole.TOOL && it.isNotBlank() }
+        rows.mapNotNullTo(HashSet()) { row ->
+            row.message.toolCallId.takeIf { row.message.role == MessageRole.TOOL && it.isNotBlank() }
         }
 
     /** Reasoning of dropped copies, for the row that now stands for them. */
@@ -173,7 +191,7 @@ private class SettledCoverage(
 
     private class Reply(
         val time: Long,
-        val body: String,
+        val bodies: List<String>,
         val message: ChatMessage,
     )
 
@@ -193,9 +211,9 @@ private class SettledCoverage(
     private fun showsUser(message: ChatMessage): Boolean {
         val body = compact(message.content)
         val match =
-            users.firstOrNull { (time, row) ->
-                row.displayKind == message.displayKind && compact(row.content) == body &&
-                    time >= message.timestamp - CLOCK_SKEW_MS && keepsAttachments(message, listOf(row))
+            users.firstOrNull { row ->
+                row.message.displayKind == message.displayKind && row.bodies.single() == body &&
+                    row.time >= message.timestamp - CLOCK_SKEW_MS && keepsAttachments(message, listOf(row.message))
             } ?: return false
         users.remove(match)
         return true
@@ -208,15 +226,18 @@ private class SettledCoverage(
         val near = replies.filter { it.time >= message.timestamp - REPLAY_WINDOW_MS }
         val used = mutableListOf<ChatMessage>()
         // Replies streamed into one bubble: remove each whole reply it contains.
-        for (reply in near.sortedByDescending { it.body.length }) {
-            val at = rest.indexOf(reply.body)
-            if (at < 0) continue
-            rest = rest.removeRange(at, at + reply.body.length)
+        for (reply in near.sortedByDescending { it.bodies.first().length }) {
+            val body = reply.bodies.firstOrNull { it in rest } ?: continue
+            val at = rest.indexOf(body)
+            rest = rest.removeRange(at, at + body.length)
             used += reply.message
         }
         if (rest.isNotEmpty()) {
             // A cut-off start of one more reply.
-            val cut = near.firstOrNull { it.body.startsWith(rest) && it.message !in used } ?: return false
+            val cut =
+                near.firstOrNull { reply ->
+                    reply.message !in used && reply.bodies.any { it.startsWith(rest) }
+                } ?: return false
             used += cut.message
         }
         if (!keepsAttachments(message, used)) return false
@@ -232,9 +253,31 @@ private class SettledCoverage(
         return message.attachments.orEmpty().all { it.name in kept }
     }
 
-    private fun compact(text: String): String =
-        RichAnswerPrompt.visibleText(text).filterNot { it.isWhitespace() || it == '*' || it == '`' }
+    private fun compact(text: String): String = compactReplyText(text)
 }
+
+/** Reply text without the differences that rendering, storage and streaming add. */
+internal fun compactReplyText(text: String): String =
+    RichAnswerPrompt.visibleText(text).filterNot { it.isWhitespace() || it == '*' || it == '`' }
+
+/** The server stored [live] as a finished reply, so nothing more can be streamed into it. */
+internal fun storesFinishedReply(
+    page: List<SessionMessage>,
+    live: ChatMessage,
+): Boolean {
+    val body = compactReplyText(live.content)
+    if (body.isEmpty()) return false
+    return page.any { row ->
+        if (row.role != "assistant" || row.finish_reason != "stop") return@any false
+        val storedAt = row.timestampEpochMs ?: return@any false
+        if (storedAt < live.timestamp - CLOCK_SKEW_MS) return@any false
+        val stored = compactReplyText(row.displayContentText)
+        // The connection may have dropped before the end of the reply arrived.
+        stored == body || (body.length >= MIN_CUT_REPLY && stored.startsWith(body))
+    }
+}
+
+private const val MIN_CUT_REPLY = 20
 
 private const val CLOCK_SKEW_MS = 5_000L
 

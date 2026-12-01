@@ -19,6 +19,21 @@ internal fun canonicalMessageId(
             Base64.getUrlEncoder().withoutPadding().encodeToString(it.toByteArray(Charsets.UTF_8))
         }
 
+/** Everything [reconcileTranscript] reads from the state is the same as in [other]. */
+internal fun ChatUiState.hasTranscriptOf(other: ChatUiState): Boolean =
+    messages === other.messages && stagedCanonicalMessages === other.stagedCanonicalMessages &&
+        responseLedger === other.responseLedger && currentSessionId == other.currentSessionId &&
+        isAgentTyping == other.isAgentTyping && responseStatusUnknown == other.responseStatusUnknown &&
+        awaitsUserInput() == other.awaitsUserInput()
+
+/** Everything [reconcileTranscript] may change, taken from [result]. */
+internal fun ChatUiState.withTranscriptOf(result: ChatUiState): ChatUiState =
+    copy(
+        messages = result.messages,
+        stagedCanonicalMessages = result.stagedCanonicalMessages,
+        responseLedger = result.responseLedger,
+    )
+
 /** Shared reconciliation for hydrate, older pages and sync. */
 internal fun reconcileTranscript(
     input: ChatUiState,

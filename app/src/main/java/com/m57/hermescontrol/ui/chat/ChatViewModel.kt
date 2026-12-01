@@ -97,6 +97,7 @@ import java.util.concurrent.ConcurrentHashMap
 private const val TAG = "ChatViewModel"
 private const val MESSAGE_PAGE_SIZE = 150
 private const val SLOW_RECONCILE_MS = 250L
+private const val RECONCILE_ATTEMPTS = 5
 
 private data class PreparedAttachment(
     val attachment: Attachment,
@@ -1801,13 +1802,19 @@ class ChatViewModel(
         )
     }
 
+    /** The live reply whose completion arrived; later text belongs to another turn. */
+    private var completedLiveId: String? = null
+
     private fun liveReplyMatching(
         event: WsEvent.MessageComplete?,
         allowPrefix: Boolean = false,
+        flush: Boolean = true,
     ): ChatMessage? {
         if (event == null || event.responseReused == true || event.text.isBlank()) return null
-        streamingController.flushPendingReasoning()
-        streamingController.flushPendingTokens()
+        if (flush) {
+            streamingController.flushPendingReasoning()
+            streamingController.flushPendingTokens()
+        }
         val live = _streamingState.value.streamingMessage ?: return null
         if (live.role != MessageRole.ASSISTANT || live.displayKind != null) return null
         val body = live.bodyForStorage().trim()
@@ -1862,6 +1869,17 @@ class ChatViewModel(
                 else -> null
             }
         if (!isCurrentSession(transitionSessionId)) return
+        if (event is WsEvent.MessageComplete) {
+            // Its body is complete whether or not the terminal can be attributed below.
+            liveReplyMatching(event, allowPrefix = true, flush = false)?.let { completedLiveId = it.id }
+        } else if (event is WsEvent.MessageToken && event.token.isNotEmpty() && completedLiveId != null &&
+            _streamingState.value.streamingMessage?.id == completedLiveId
+        ) {
+            // The next turn's start was lost with a dropped connection. Open it here, or this text
+            // would be appended to the reply that already ended.
+            completedLiveId = null
+            handleWsEvent(WsEvent.MessageStart(event.sessionId), observedAt, eventOrdinal)
+        }
         val currentLedgerAtStart = _uiState.value.responseLedger
         val activeFinishedOrNull =
             currentLedgerAtStart.activeId == null ||
@@ -6094,22 +6112,16 @@ class ChatViewModel(
                     loadedMessageOffset = serverOffset
 
                     if (!isCurrentHydration(sessionId, generation, requestSequence, resyncScope)) return@launch
-                    _uiState.update { state ->
-                        if (!isCurrentHydration(
-                                sessionId,
-                                generation,
-                                requestSequence,
-                                resyncScope,
-                            )
-                        ) {
-                            return@update state
-                        }
-                        // Merge, don't replace: a reload mid-turn must not
-                        // drop live WS bubbles (running tool call, streaming
-                        // answer) the server hasn't persisted yet. Issue #771.
-                        val reconciled =
-                            reconcileCurrentTranscript(state, sessionId, chatMessages, serverOffset, latestPaging)
-                        val merged = reconciled.messages
+                    // Merge, don't replace: a reload mid-turn must not
+                    // drop live WS bubbles (running tool call, streaming
+                    // answer) the server hasn't persisted yet. Issue #771.
+                    publishReconciled(
+                        sessionId,
+                        chatMessages,
+                        serverOffset,
+                        latestPaging,
+                        isCurrent = { isCurrentHydration(sessionId, generation, requestSequence, resyncScope) },
+                    ) { _, reconciled ->
                         val hasOlder =
                             if (latestPaging) {
                                 // Newest-anchored: older messages exist iff the
@@ -6121,14 +6133,15 @@ class ChatViewModel(
                                 serverOffset > 0 && chatMessages.isNotEmpty()
                             }
                         reconciled.copy(
-                            messages = merged,
-                            todos = todoHistoryMemo.hydrate(merged),
+                            todos = todoHistoryMemo.hydrate(reconciled.messages),
                             isLoading = false,
                             hasOlderMessages = hasOlder,
                             isLoadingOlder = false,
                         )
                     }
+                    if (!isCurrentHydration(sessionId, generation, requestSequence, resyncScope)) return@launch
                     clearRecoveredLiveReply()
+                    if (latestPaging && serverOffset == 0) releaseStoredLiveReply(chatMessages)
                     hydratedGeneration = generation
                     hydrateBrainstormsForSession(
                         sessionId = sessionId,
@@ -6699,8 +6712,14 @@ class ChatViewModel(
                     val older = result.data.messages.orEmpty()
                     loadedMessageOffset = returnedOffset
 
-                    _uiState.update { current ->
-                        if (!isCurrentSessionRequest(sessionId, generation)) return@update current
+                    publishReconciled(
+                        sessionId,
+                        older,
+                        returnedOffset,
+                        latestPaging,
+                        older = true,
+                        isCurrent = { isCurrentSessionRequest(sessionId, generation) },
+                    ) { current, reconciled ->
                         val hasOlder =
                             if (latestPaging) {
                                 // Full page = more older messages behind it; a
@@ -6710,18 +6729,14 @@ class ChatViewModel(
                             } else {
                                 returnedOffset < oldOffset && older.isNotEmpty() && returnedOffset > 0
                             }
-                        reconcileTranscript(
-                            current,
-                            submissionTransport.configuredScope()?.draftTargetKey() ?: return@update current,
-                            sessionId,
-                            older,
-                            returnedOffset,
-                            latestPaging,
-                            older = true,
-                        ).copy(
-                            isLoadingOlder = false,
-                            hasOlderMessages = hasOlder,
-                        )
+                        if (submissionTransport.configuredScope() == null) {
+                            current
+                        } else {
+                            reconciled.copy(
+                                isLoadingOlder = false,
+                                hasOlderMessages = hasOlder,
+                            )
+                        }
                     }
                 }
 
@@ -6738,26 +6753,98 @@ class ChatViewModel(
         }
     }
 
-    private fun reconcileCurrentTranscript(
-        state: ChatUiState,
+    /**
+     * Reconciles [incoming] away from the main thread and publishes it onto the state as it is then.
+     * The result is used only if the transcript did not change meanwhile; other fields may have.
+     */
+    private suspend fun publishReconciled(
         session: String,
         incoming: List<SessionMessage>,
         offset: Int,
         latest: Boolean,
-    ): ChatUiState {
-        val target = submissionTransport.configuredScope()?.draftTargetKey() ?: return state
+        older: Boolean = false,
+        isCurrent: () -> Boolean,
+        finish: (current: ChatUiState, reconciled: ChatUiState) -> ChatUiState,
+    ) {
+        repeat(RECONCILE_ATTEMPTS) {
+            if (!isCurrent()) return
+            val before = _uiState.value
+            val reply = recoveringReply(before, older)
+            val target = submissionTransport.configuredScope()?.draftTargetKey()
+            val result =
+                withContext(ioDispatcher) {
+                    reconcileOnto(before, target, session, incoming, offset, latest, older, reply)
+                }
+            if (!isCurrent()) return
+            if (submissionTransport.configuredScope()?.draftTargetKey() != target) return@repeat
+            var published = false
+            _uiState.update { current ->
+                published = current.hasTranscriptOf(before) && recoveringReply(current, older) === reply
+                if (published) finish(current, current.withTranscriptOf(result)) else current
+            }
+            if (published) return
+        }
+        // The running turn kept changing the transcript; finish in one step.
+        _uiState.update { current ->
+            if (!isCurrent()) return@update current
+            val target = submissionTransport.configuredScope()?.draftTargetKey()
+            finish(
+                current,
+                reconcileOnto(
+                    current,
+                    target,
+                    session,
+                    incoming,
+                    offset,
+                    latest,
+                    older,
+                    recoveringReply(current, older),
+                ),
+            )
+        }
+    }
+
+    /** A reply that ended while this client was away is shown from history, not kept open for more text. */
+    private fun releaseStoredLiveReply(page: List<SessionMessage>) {
+        val live = _streamingState.value.streamingMessage ?: return
+        if (_uiState.value.messages.any { it.id == live.id } || !storesFinishedReply(page, live)) return
+        streamingController.clearStreamingBuffers()
+        _streamingState.update { it.copy(streamingMessage = null, isWritingText = false, reasoningText = "") }
+    }
+
+    private fun recoveringReply(
+        state: ChatUiState,
+        older: Boolean,
+    ): ChatMessage? {
+        if (older || !state.responseStatusUnknown) return null
         val stream = _streamingState.value
-        val recoveringReply =
-            if (state.responseStatusUnknown) stream.streamingMessage ?: stream.finalizedMessage else null
+        return stream.streamingMessage ?: stream.finalizedMessage
+    }
+
+    private fun reconcileOnto(
+        state: ChatUiState,
+        target: String?,
+        session: String,
+        incoming: List<SessionMessage>,
+        offset: Int,
+        latest: Boolean,
+        older: Boolean,
+        recoveringReply: ChatMessage?,
+    ): ChatUiState {
+        if (target == null) return state
         val started = System.nanoTime()
-        val result =
-            reconcileTranscript(state, target, session, incoming, offset, latest, recoveringReply = recoveringReply)
+        val result = reconcileTranscript(state, target, session, incoming, offset, latest, older, recoveringReply)
         val tookMs = (System.nanoTime() - started) / 1_000_000
         if (tookMs > SLOW_RECONCILE_MS) {
-            // Sizes only; this runs on the main thread and must stay short.
+            // Sizes only.
             Log.w(TAG, "Slow transcript reconcile: ${tookMs}ms, rows=${state.messages.size}, page=${incoming.size}")
         }
-        return result
+        // Unchanged content keeps its lists, so nothing on screen is planned again.
+        return result.copy(
+            messages = if (result.messages == state.messages) state.messages else result.messages,
+            responseLedger =
+                if (result.responseLedger == state.responseLedger) state.responseLedger else result.responseLedger,
+        )
     }
 
     private fun clearRecoveredLiveReply() {
@@ -6864,14 +6951,14 @@ class ChatViewModel(
                     is NetworkResult.Success -> {
                         if (!isCurrentSessionRequest(sessionId, generation)) return@launch
                         val incoming = result.data.messages.orEmpty()
-                        _uiState.update { current ->
-                            if (!isCurrentSessionRequest(sessionId, generation)) return@update current
-                            val reconciled =
-                                if (incoming.isEmpty()) {
-                                    current
-                                } else {
-                                    reconcileCurrentTranscript(current, sessionId, incoming, nextOffset, latestPaging)
-                                }
+                        publishReconciled(
+                            sessionId,
+                            incoming,
+                            nextOffset,
+                            latestPaging,
+                            isCurrent = { isCurrentSessionRequest(sessionId, generation) },
+                        ) { current, merged ->
+                            val reconciled = if (incoming.isEmpty()) current else merged
                             if (startedAfterTerminal && scope != null && sessionScope == scope &&
                                 submissionTransport.isReady(scope) && streamVersion == streamObservationVersion.get() &&
                                 !queueTurnObserved && !current.isAgentTyping &&
@@ -6883,6 +6970,7 @@ class ChatViewModel(
                                 reconciled
                             }
                         }
+                        if (!isCurrentSessionRequest(sessionId, generation)) return@launch
                         val reply = _streamingState.value.streamingMessage ?: _streamingState.value.finalizedMessage
                         if (incoming.isNotEmpty()) clearRecoveredLiveReply()
                         val page = result.data.pagination
@@ -6903,6 +6991,7 @@ class ChatViewModel(
                         ) {
                             settleRecoveredExecution()
                         }
+                        if (reachesLatest) releaseStoredLiveReply(incoming)
                     }
 
                     is NetworkResult.Failure -> {}

@@ -15881,6 +15881,34 @@ class ChatViewModelTest {
     fun uncorrelatedOlderComplete_keepsDistinctLiveReplyUntilItsOwnHistoryArrives() =
         runTest { uncorrelatedReplySync(replayedPredecessor = true) }
 
+    @Test
+    fun textAfterACompletedReplyWhoseNextStartWasLostOpensItsOwnReply() =
+        runTest {
+            val (vm, session) = startReplyBeforeFollowUp()
+            emitEvent(predecessorCompletion(session))
+            advanceUntilIdle()
+            fakeSubmission.nextPromptResult =
+                SubmissionResult.Confirmed("rpc-current", PromptAcceptance.STREAMING, PromptEvidence(userRowId = 20L))
+            vm.sendMessage("Read the captions")
+            advanceUntilIdle()
+            emitEvent(WsEvent.MessageStart(session))
+            emitEvent(WsEvent.MessageToken("The captions are", session))
+            emitEvent(WsEvent.MessageComplete("The captions are in the report", session))
+            advanceUntilIdle()
+
+            // A reconnect in the middle of the next turn: its message.start never arrived.
+            emitEvent(WsEvent.MessageToken("Extra checks", session))
+            emitEvent(WsEvent.MessageToken(" stopped", session))
+            advanceUntilIdle()
+
+            assertEquals(
+                "Extra checks stopped",
+                vm.streamingState.value.streamingMessage
+                    ?.content,
+            )
+            assertEquals(1, vm.uiState.value.messages.count { it.content == "The captions are" })
+        }
+
     private suspend fun TestScope.uncorrelatedReplySync(replayedPredecessor: Boolean) {
         val (vm, session) = startReplyBeforeFollowUp()
         emitEvent(predecessorCompletion(session))

@@ -87,6 +87,49 @@ class SettledTranscriptTest {
     }
 
     @Test
+    fun repliesMergedAcrossReconnectsAreDroppedEvenWithFileLines() {
+        val files = "PDFはA4一枚で確認済み。\n\nMEDIA:/srv/files/第11回.pdf\n\nMEDIA:/srv/files/第11回.docx"
+        val middle = "中盤の追加確認は、承認が必要なため止まった。"
+        val start = "前半の追加確認も、承認が必要なため止まった。"
+        val all = "全編の追加確認は完了していない。"
+        val rows =
+            listOf(
+                row(1, 0, "user", "文字起こしを読め"),
+                row(2, 460, "assistant", files),
+                row(3, 470, "assistant", middle),
+                row(4, 490, "assistant", start),
+                row(5, 500, "assistant", all),
+            )
+        // The stored row shows its file lines as files; the merged live copy still has the lines.
+        val shown =
+            rows.map { stored ->
+                ChatMessage(
+                    id = canonicalMessageId(target, session, stored.id!!.toLong()),
+                    role = MessageRole.valueOf(stored.role!!.uppercase()),
+                    content = (stored.content as JsonPrimitive).content.substringBefore("MEDIA:").trim(),
+                    timestamp = stored.timestampEpochMs!!,
+                )
+            }
+        val merged = local(455, MessageRole.ASSISTANT, files + start + all, "1")
+        val state = ChatUiState(currentSessionId = session, messages = shown.take(1) + merged + shown.drop(1))
+        val settled = settleTranscript(state, target, session, rows, live = false, emptySet(), emptySet())
+        assertEquals(shown, settled.messages)
+    }
+
+    @Test
+    fun aLiveReplyEndsWhenItsFinishedRowIsStored() {
+        val live = local(125, MessageRole.ASSISTANT, keyring, "1")
+        assertEquals(true, storesFinishedReply(page, live))
+        val cut = live.copy(content = keyring.take(24))
+        val longer = row(1, 130, "assistant", keyring + "続きの説明がまだある。".repeat(2))
+        assertEquals(true, storesFinishedReply(listOf(longer), cut))
+        // Interim commentary, an older equal reply and a short start say nothing about this one.
+        assertEquals(false, storesFinishedReply(listOf(row(1, 130, "assistant", keyring, finish = "tool_calls")), live))
+        assertEquals(false, storesFinishedReply(listOf(row(1, 60, "assistant", keyring)), live))
+        assertEquals(false, storesFinishedReply(page, live.copy(content = "キー")))
+    }
+
+    @Test
     fun aReplyOwnedByTheWrongTurnStillFollowsItsOwnQuestion() {
         val first = reconcile(ChatUiState(currentSessionId = session))
         val ids = first.messages.map { it.id }

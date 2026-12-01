@@ -38,11 +38,17 @@ internal val LocalNativeUiMessage = staticCompositionLocalOf<String?> { null }
 /** Hash namespaces: no host URLs, prompt text, or financial values in preference keys. */
 internal fun nativeUiKey(vararg parts: String): String {
     val input = parts.joinToString("") { "${it.length}:$it" }
-    return MessageDigest
-        .getInstance("SHA-256")
-        .digest(input.toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it) }
+    val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+    // Runs for every row of a long chat on each timeline plan; a formatter per byte stalled the UI.
+    return buildString(digest.size * 2) {
+        for (byte in digest) {
+            append(HEX_DIGITS[(byte.toInt() shr 4) and 0xf])
+            append(HEX_DIGITS[byte.toInt() and 0xf])
+        }
+    }
 }
+
+private const val HEX_DIGITS = "0123456789abcdef"
 
 /** Bounded non-secret values inside the app's existing encrypted preferences, never logs. */
 internal object NativeUiStateStore {

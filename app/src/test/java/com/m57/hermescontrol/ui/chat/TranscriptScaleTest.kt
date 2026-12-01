@@ -3,6 +3,8 @@ package com.m57.hermescontrol.ui.chat
 import com.m57.hermescontrol.data.model.SessionMessage
 import com.m57.hermescontrol.ui.chat.fullbleed.planMainChatTimeline
 import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -82,6 +84,33 @@ class TranscriptScaleTest {
         println("scale first=$first second=$second plan=$plan rows=${result.messages.size}")
         assertTrue("first=$first second=$second plan=$plan", first < 1500 && second < 1500 && plan < 500)
     }
+
+    @Test
+    fun aReconciledTranscriptIsPublishedOnlyOverTheStateItWasComputedFrom() {
+        val before = ChatUiState(currentSessionId = session, messages = listOf(message("a")))
+        val result = before.copy(messages = before.messages + message("b"))
+        val otherFieldChanged = before.copy(isLoading = true)
+        assertTrue(otherFieldChanged.hasTranscriptOf(before))
+        assertEquals(result.messages, otherFieldChanged.withTranscriptOf(result).messages)
+        assertTrue(otherFieldChanged.withTranscriptOf(result).isLoading)
+        // A live row that arrived meanwhile must never be overwritten.
+        assertFalse(before.copy(messages = before.messages + message("live")).hasTranscriptOf(before))
+        assertFalse(before.copy(isAgentTyping = true).hasTranscriptOf(before))
+        assertFalse(before.copy(responseLedger = ResponseLedger(activeId = "r")).hasTranscriptOf(before))
+    }
+
+    @Test
+    fun stateKeysKeepTheirStoredValues() {
+        assertEquals(
+            java.security.MessageDigest
+                .getInstance("SHA-256")
+                .digest("1:a3:日本語".toByteArray())
+                .joinToString("") { "%02x".format(it) },
+            nativeUiKey("a", "日本語"),
+        )
+    }
+
+    private fun message(id: String) = ChatMessage(id = id, role = MessageRole.ASSISTANT, content = id, timestamp = 1L)
 
     private fun measure(block: () -> Unit): Long {
         val from = System.nanoTime()
