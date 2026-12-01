@@ -35,7 +35,7 @@
     <string name="bot_screen_keyboard_hide">Hide keyboard</string>
     <string name="bot_screen_touchpad_label">Touchpad</string>
     <string name="bot_screen_touchpad_locked">Take over to use the touchpad</string>
-    <string name="bot_screen_touchpad_hint">Slide · Tap to click · Two-finger tap/scroll</string>
+    <string name="bot_screen_touchpad_hint">Slide · Tap to click · Two-finger tap to right-click · Two fingers to scroll · Double-tap and hold to drag</string>
     <string name="bot_screen_touchpad_dragging">Dragging</string>
     <string name="bot_screen_touchpad_left_click">Left click</string>
     <string name="bot_screen_touchpad_right_click">Right click</string>

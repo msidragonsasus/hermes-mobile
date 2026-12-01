@@ -1,5 +1,5 @@
 name: today_home
-version: 0.1.9
+version: 0.1.10
 description: メール・manabaから今日の対応を整理し、ホームへ保存
 provides_tools:
   - today_plan

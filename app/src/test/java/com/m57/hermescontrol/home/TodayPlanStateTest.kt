@@ -88,6 +88,64 @@ class TodayPlanStateTest {
         assertNull(state.failures[open.id])
     }
 
+    private fun expiredManaba(checkedAt: String) =
+        TodayPlan(
+            plan_day = LocalDate.now(ZoneId.of("Asia/Tokyo")).toString(),
+            coverage = listOf(TodayCoverage("manaba", "manaba", "auth_required", checkedAt)),
+        )
+
+    private fun manabaStatus(saved: Boolean) =
+        ManabaStatusResponse(
+            configured = true,
+            manaba_url = "https://manaba.example/ct/home",
+            session_saved = true,
+            coverage_state = "auth_required",
+            checked_at = "t1",
+            credentials_saved = saved,
+        )
+
+    @Test
+    fun expiredManabaSessionIsRenewedAndCheckedAgainWithoutTheUser() =
+        runTest {
+            val state = TodayPlanState(scope, repository)
+            coEvery { api.todayPlan("default") } returns expiredManaba("t1")
+            coEvery { api.todaySettings("default") } returns TodaySettings(enabled = true)
+            coEvery { api.manabaStatus("default") } returns manabaStatus(saved = true)
+            coEvery { api.loginManaba("default") } returns ManabaSessionResponse(ok = true, session_saved = true)
+            coEvery { api.refreshToday("default", any()) } returns TodayPlan(state = "running")
+            state.load()
+            assertEquals("running", state.plan?.state)
+            assertFalse(state.signingInToManaba)
+            coVerify(exactly = 1) { api.loginManaba("default") }
+            coVerify(exactly = 1) { api.refreshToday("default", any()) }
+        }
+
+    @Test
+    fun failedManabaSignInIsNotRepeatedForTheSameCheck() =
+        runTest {
+            val state = TodayPlanState(scope, repository)
+            coEvery { api.todayPlan("default") } returns expiredManaba("t1")
+            coEvery { api.todaySettings("default") } returns TodaySettings(enabled = true)
+            coEvery { api.manabaStatus("default") } returns manabaStatus(saved = true)
+            coEvery { api.loginManaba("default") } throws IOException()
+            state.load()
+            state.load()
+            assertFalse(state.signingInToManaba)
+            coVerify(exactly = 1) { api.loginManaba("default") }
+            coVerify(exactly = 0) { api.refreshToday("default", any()) }
+        }
+
+    @Test
+    fun manabaSignInWithoutASavedIdIsLeftToTheUser() =
+        runTest {
+            val state = TodayPlanState(scope, repository)
+            coEvery { api.todayPlan("default") } returns expiredManaba("t1")
+            coEvery { api.todaySettings("default") } returns TodaySettings(enabled = true)
+            coEvery { api.manabaStatus("default") } returns manabaStatus(saved = false)
+            state.load()
+            coVerify(exactly = 0) { api.loginManaba(any()) }
+        }
+
     @Test
     fun profileFirstCallsBuildRealRetrofitRequests() = runTest {
         okhttp3.mockwebserver.MockWebServer().use { server ->

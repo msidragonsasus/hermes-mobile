@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,14 +55,17 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -72,6 +74,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.m57.hermescontrol.R
@@ -543,19 +546,21 @@ internal class TouchpadGestureTracker(
     }
 }
 
+/** The gestures of one touch area: the pad and the live picture above it behave the same. */
+internal class TouchpadGestures(
+    val modifier: Modifier,
+    val dragging: Boolean,
+)
+
 @Composable
-internal fun BotScreenTouchpad(
+internal fun rememberTouchpadGestures(
     enabled: Boolean,
     controller: BotScreenController?,
-    modifier: Modifier = Modifier,
-) {
+): TouchpadGestures {
     val activeController by rememberUpdatedState(controller)
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    var tapDragging by remember { mutableStateOf(false) }
-    var leftHeld by remember { mutableStateOf(false) }
-    var rightHeld by remember { mutableStateOf(false) }
-
+    var dragging by remember { mutableStateOf(false) }
     val tracker =
         remember {
             TouchpadGestureTracker(
@@ -568,9 +573,9 @@ internal fun BotScreenTouchpad(
                     activeController?.setPointerButton(button, down)
                 },
                 onScroll = { dxSteps, dySteps -> activeController?.scrollPointer(dxSteps, dySteps) },
-                onDraggingChanged = { dragging ->
-                    tapDragging = dragging
-                    if (dragging) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onDraggingChanged = { active ->
+                    dragging = active
+                    if (active) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 },
             )
         }
@@ -578,18 +583,69 @@ internal fun BotScreenTouchpad(
     DisposableEffect(enabled, activeController) {
         onDispose {
             tracker.cancel()
-            tapDragging = false
-            if (leftHeld) {
-                leftHeld = false
-                activeController?.setPointerButton(TouchpadButton.LEFT, false)
-            }
-            if (rightHeld) {
-                rightHeld = false
-                activeController?.setPointerButton(TouchpadButton.RIGHT, false)
-            }
+            dragging = false
         }
     }
 
+    if (!enabled || controller == null) return TouchpadGestures(Modifier, dragging)
+
+    val leftClick = stringResource(R.string.bot_screen_touchpad_left_click)
+    val rightClick = stringResource(R.string.bot_screen_touchpad_right_click)
+    val modifier =
+        Modifier
+            .semantics {
+                // Screen readers cannot perform the gestures, so the clicks stay reachable as actions.
+                customActions =
+                    listOf(
+                        CustomAccessibilityAction(leftClick) {
+                            activeController?.clickPointer(TouchpadButton.LEFT)
+                            true
+                        },
+                        CustomAccessibilityAction(rightClick) {
+                            activeController?.clickPointer(TouchpadButton.RIGHT)
+                            true
+                        },
+                    )
+            }.pointerInput(controller) {
+                awaitEachGesture {
+                    fun touch(change: PointerInputChange): TouchPointer {
+                        change.consume()
+                        return with(density) {
+                            TouchPointer(
+                                id = change.id.value,
+                                xDp = change.position.x.toDp().value,
+                                yDp = change.position.y.toDp().value,
+                            )
+                        }
+                    }
+                    try {
+                        val first = awaitFirstDown(requireUnconsumed = false)
+                        var lastTimeMs = first.uptimeMillis
+                        tracker.update(listOf(touch(first)), lastTimeMs)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            lastTimeMs = event.changes.firstOrNull()?.uptimeMillis ?: lastTimeMs
+                            val pressed = event.changes.filter { it.pressed }.map(::touch)
+                            event.changes.forEach { it.consume() }
+                            tracker.update(pressed, lastTimeMs)
+                            if (pressed.isEmpty()) break
+                        }
+                    } catch (cancel: CancellationException) {
+                        tracker.cancel()
+                        throw cancel
+                    }
+                }
+            }
+    return TouchpadGestures(modifier, dragging)
+}
+
+@Composable
+internal fun BotScreenTouchpad(
+    enabled: Boolean,
+    controller: BotScreenController?,
+    modifier: Modifier = Modifier,
+) {
+    val gestures = rememberTouchpadGestures(enabled, controller)
     val containerColor =
         if (enabled) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLow
     val contentColor =
@@ -598,7 +654,6 @@ internal fun BotScreenTouchpad(
     val lockedLabel = stringResource(R.string.bot_screen_touchpad_locked)
     val hintLabel = stringResource(R.string.bot_screen_touchpad_hint)
     val draggingLabel = stringResource(R.string.bot_screen_touchpad_dragging)
-    val isDragging = tapDragging || leftHeld
 
     Surface(
         modifier =
@@ -612,196 +667,39 @@ internal fun BotScreenTouchpad(
         color = containerColor,
         contentColor = contentColor,
     ) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight()) {
-            Box(
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .testTag("bot_screen_touchpad_surface")
-                        .then(
-                            if (enabled && controller != null) {
-                                Modifier.pointerInput(enabled, controller) {
-                                    awaitEachGesture {
-                                        try {
-                                            val first = awaitFirstDown(requireUnconsumed = false)
-                                            first.consume()
-                                            var lastTimeMs = first.uptimeMillis
-                                            val firstXDp = with(density) { first.position.x.toDp() }.value
-                                            val firstYDp = with(density) { first.position.y.toDp() }.value
-                                            tracker.update(
-                                                listOf(
-                                                    TouchPointer(
-                                                        id = first.id.value,
-                                                        xDp = firstXDp,
-                                                        yDp = firstYDp,
-                                                    ),
-                                                ),
-                                                lastTimeMs,
-                                            )
-                                            while (true) {
-                                                val event = awaitPointerEvent()
-                                                val timeMs = event.changes.firstOrNull()?.uptimeMillis ?: lastTimeMs
-                                                lastTimeMs = timeMs
-                                                val pressed =
-                                                    event.changes
-                                                        .filter { it.pressed }
-                                                        .map { change ->
-                                                            change.consume()
-                                                            val xDp =
-                                                                with(density) { change.position.x.toDp() }.value
-                                                            val yDp =
-                                                                with(density) { change.position.y.toDp() }.value
-                                                            TouchPointer(
-                                                                id = change.id.value,
-                                                                xDp = xDp,
-                                                                yDp = yDp,
-                                                            )
-                                                        }
-                                                event.changes.forEach { it.consume() }
-                                                tracker.update(pressed, timeMs)
-                                                if (pressed.isEmpty()) break
-                                            }
-                                        } catch (cancel: CancellationException) {
-                                            tracker.cancel()
-                                            throw cancel
-                                        }
-                                    }
-                                }
-                            } else {
-                                Modifier
-                            },
-                        ).padding(horizontal = 16.dp, vertical = 12.dp),
-            ) {
-                if (!enabled) {
-                    Text(
-                        text = lockedLabel,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-                } else {
-                    val hintColor =
-                        if (isDragging) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight()
+                    .testTag("bot_screen_touchpad_surface")
+                    .then(gestures.modifier)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            if (!enabled) {
+                Text(
+                    text = lockedLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            } else {
+                Text(
+                    text = if (gestures.dragging) draggingLabel else hintLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color =
+                        if (gestures.dragging) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    Text(
-                        text = if (isDragging) draggingLabel else hintLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = hintColor,
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            Row(
-                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TouchpadMouseButton(
-                    label = stringResource(R.string.bot_screen_touchpad_left_click),
-                    enabled = enabled && controller != null,
-                    pressed = leftHeld,
-                    testTag = "bot_screen_touchpad_left",
-                    onPressedChanged = { down ->
-                        leftHeld = down
-                        if (down) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        activeController?.setPointerButton(TouchpadButton.LEFT, down)
-                    },
-                    onAccessibleClick = { activeController?.clickPointer(TouchpadButton.LEFT) },
-                    modifier = Modifier.weight(1f),
-                )
-                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                TouchpadMouseButton(
-                    label = stringResource(R.string.bot_screen_touchpad_right_click),
-                    enabled = enabled && controller != null,
-                    pressed = rightHeld,
-                    testTag = "bot_screen_touchpad_right",
-                    onPressedChanged = { down ->
-                        rightHeld = down
-                        if (down) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        activeController?.setPointerButton(TouchpadButton.RIGHT, down)
-                    },
-                    onAccessibleClick = { activeController?.clickPointer(TouchpadButton.RIGHT) },
-                    modifier = Modifier.weight(1f),
+                        },
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun TouchpadMouseButton(
-    label: String,
-    enabled: Boolean,
-    pressed: Boolean,
-    testTag: String,
-    onPressedChanged: (Boolean) -> Unit,
-    onAccessibleClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val latestPressedChanged by rememberUpdatedState(onPressedChanged)
-    val latestAccessibleClick by rememberUpdatedState(onAccessibleClick)
-    val bgColor =
-        when {
-            !enabled -> MaterialTheme.colorScheme.surfaceContainerLow
-            pressed -> MaterialTheme.colorScheme.secondaryContainer
-            else -> MaterialTheme.colorScheme.surfaceContainer
-        }
-    val textColor =
-        when {
-            !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-            pressed -> MaterialTheme.colorScheme.onSecondaryContainer
-            else -> MaterialTheme.colorScheme.onSurface
-        }
-    Box(
-        modifier =
-            modifier
-                .heightIn(min = 48.dp)
-                .background(bgColor)
-                .testTag(testTag)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = label
-                    if (enabled) {
-                        onClick(label = label) {
-                            latestAccessibleClick()
-                            true
-                        }
-                    }
-                }.then(
-                    if (enabled) {
-                        Modifier.pointerInput(enabled) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                down.consume()
-                                latestPressedChanged(true)
-                                try {
-                                    waitForUpOrCancellation()
-                                } finally {
-                                    latestPressedChanged(false)
-                                }
-                            }
-                        }
-                    } else {
-                        Modifier
-                    },
-                ).padding(horizontal = 12.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            color = textColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

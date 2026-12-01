@@ -231,6 +231,14 @@ internal fun BotLiveContent(
                             )
                         }
                     }
+                    // The picture is a touchpad too: a tap clicks where the pointer is, not under the finger.
+                    val gestures = rememberTouchpadGestures(currentCanControl, webController ?: initialController)
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .testTag("bot_screen_display_touchpad")
+                            .then(gestures.modifier),
+                    )
                     if (!currentSnapshot.streaming) {
                         LoadingState(
                             subtitle = stringResource(R.string.bot_screen_connecting),

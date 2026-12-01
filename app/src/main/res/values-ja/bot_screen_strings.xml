@@ -35,7 +35,7 @@
     <string name="bot_screen_keyboard_hide">キーボードを閉じる</string>
     <string name="bot_screen_touchpad_label">タッチパッド</string>
     <string name="bot_screen_touchpad_locked">操作を引き継ぐとタッチパッドで操作できます</string>
-    <string name="bot_screen_touchpad_hint">なぞって移動・タップでクリック・2本指でスクロール/右クリック</string>
+    <string name="bot_screen_touchpad_hint">なぞって移動・タップでクリック・2本指タップで右クリック・2本指でスクロール・2回目を押したままドラッグ</string>
     <string name="bot_screen_touchpad_dragging">ドラッグ中</string>
     <string name="bot_screen_touchpad_left_click">左クリック</string>
     <string name="bot_screen_touchpad_right_click">右クリック</string>

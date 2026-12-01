@@ -31,6 +31,7 @@ internal class TodayPlanState(
     private var autoRequestedDay: String? = null
     private var refreshId: String? = null
     private var busyActions = 0
+    private var manabaSignInFor: String? = null
     var plan by mutableStateOf<TodayPlan?>(null)
         private set
     var settings by mutableStateOf<TodaySettings?>(null)
@@ -42,6 +43,10 @@ internal class TodayPlanState(
     var busy by mutableStateOf(false)
         private set
     var cacheWriteFailed by mutableStateOf(false)
+        private set
+
+    /** The server is signing in to manaba with the saved ID; nothing is needed from the user. */
+    var signingInToManaba by mutableStateOf(false)
         private set
 
     private fun current() = scope == AppScope.connectionKey()
@@ -148,6 +153,27 @@ internal class TodayPlanState(
                 autoRefresh(day, epoch)
             }
         }
+        signInToManaba()
+    }
+
+    /**
+     * An expired manaba session is renewed with the saved ID, then the check is repeated. Once per
+     * check result: a login the server cannot complete falls back to the normal notice.
+     */
+    private suspend fun signInToManaba() {
+        val value = plan ?: return
+        val expired = value.coverage.firstOrNull { it.id == "manaba" && it.state == "auth_required" } ?: return
+        if (failure != null || settings?.enabled != true || value.state == "running") return
+        if (manabaSignInFor == expired.checked_at) return
+        manabaSignInFor = expired.checked_at
+        signingInToManaba = true
+        try {
+            if (loadManabaStatus().getOrNull()?.credentials_saved != true) return
+            if (autoLoginManaba().isFailure) return
+        } finally {
+            signingInToManaba = false
+        }
+        refresh()
     }
 
     suspend fun refresh() {
@@ -192,6 +218,7 @@ internal class TodayPlanState(
             val value = api.todayPlan(profile)
             accept(value, epoch)
         }
+        signInToManaba()
     }
 
     suspend fun save(value: TodaySettings): TodaySaveResult {

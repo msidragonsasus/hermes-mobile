@@ -307,6 +307,30 @@ class ApiTests(unittest.TestCase):
         self.assertEqual("ESを仕上げる", result.json()["tasks"][0]["title"])
         self.assertEqual(1, len(PlanStore(self.temp.name).cache_index()))
 
+    def test_manaba_session_is_prepared_by_the_service_before_the_agent_runs(self):
+        calls = []
+
+        def prepare(home, settings):
+            calls.append(("prepare", settings["manaba_url"]))
+            raise RuntimeError("must not stop the run")
+
+        def model(profile, store, run):
+            calls.append("agent")
+            return {"tasks": []}
+        app = FastAPI()
+        app.state.auth_required = True
+
+        @app.middleware("http")
+        async def session(request, call_next):
+            request.state.session = {"verified": True}
+            return await call_next(request)
+        app.include_router(create_router(resolver=lambda p: (self.temp.name, "default"), model=model,
+                                         launch=lambda work: work(), manaba_prepare=prepare))
+        client = TestClient(app)
+        client.put("/settings", json=dict(self.settings, manaba_url="https://manaba.example/ct/home"))
+        self.assertEqual(200, client.post("/refresh", json={"request_id": "auto"}).status_code)
+        self.assertEqual([("prepare", "https://manaba.example/ct/home"), "agent"], calls)
+
 
 if __name__ == "__main__":
     unittest.main()

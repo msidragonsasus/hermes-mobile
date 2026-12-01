@@ -1,6 +1,8 @@
 """Programmatic retrieval. Credentials never enter the plan or model context."""
 import hashlib
 import json
+import logging
+import threading
 import os
 import re
 import sys
@@ -16,6 +18,7 @@ from .credentials import ManabaCredentialStore
 from .store import PlanError, PlanStore
 
 ASSIGNMENT = r"(?:course_[0-9]+_)?(?:report|query|drill|survey|project)_[0-9]+"
+logger = logging.getLogger(__name__)
 MANABA_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
 
 
@@ -459,6 +462,11 @@ def login_manaba_with_credentials(manaba_url, login_id, password, target_dir, *,
             browser.close()
 
 
+# One sign-in at a time: a run and the app may both notice an expired session.
+_MANABA_LOGIN_LOCK = threading.Lock()
+_MANABA_RETRY_CODES = {"manaba_browser_unavailable", "manaba_verify_unavailable"}
+
+
 def manaba(home, settings, *, login_helper=None):
     url = settings["manaba_url"]
     if not url:
@@ -474,27 +482,42 @@ def manaba(home, settings, *, login_helper=None):
     if not cred_store.has_credentials():
         return [], "auth_required"
 
-    temp_path = None
+    waited = not _MANABA_LOGIN_LOCK.acquire(blocking=False)
+    if waited:
+        _MANABA_LOGIN_LOCK.acquire()
     try:
-        saved = cred_store.read()
-        if saved.get("manaba_url") != url:
-            return [], "auth_required"
-        temp_path, _ = (login_helper or login_manaba_with_credentials)(
-            url,
-            saved["login_id"],
-            saved["password"],
-            home_path / "today_home",
-        )
-        PlanStore(home_path).update_manaba_session(temp_path, url)
+        # Another thread renewed the session while this one waited.
+        if waited and _is_valid_private_file(state):
+            records, status = _read_manaba_list(state, url)
+            if status != "auth_required":
+                return records, status
         temp_path = None
-        if _is_valid_private_file(state):
-            return _read_manaba_list(state, url)
-        return [], "auth_required"
-    except Exception:
-        return [], "auth_required"
+        try:
+            saved = cred_store.read()
+            if saved.get("manaba_url") != url:
+                return [], "auth_required"
+            login = login_helper or login_manaba_with_credentials
+            for attempt in range(2):
+                try:
+                    temp_path, _ = login(url, saved["login_id"], saved["password"], home_path / "today_home")
+                    break
+                except PlanError as error:
+                    if attempt or error.code not in _MANABA_RETRY_CODES:
+                        raise
+            PlanStore(home_path).update_manaba_session(temp_path, url)
+            temp_path = None
+            if _is_valid_private_file(state):
+                return _read_manaba_list(state, url)
+            return [], "auth_required"
+        except Exception as error:
+            # The reason only; never the ID, password, cookies or page.
+            logger.warning("manaba auto login failed: %s", getattr(error, "code", type(error).__name__))
+            return [], "auth_required"
+        finally:
+            if temp_path is not None:
+                Path(temp_path).unlink(missing_ok=True)
     finally:
-        if temp_path is not None:
-            Path(temp_path).unlink(missing_ok=True)
+        _MANABA_LOGIN_LOCK.release()
 
 
 def _read_manaba_list(state, url, *, verify_only=False):

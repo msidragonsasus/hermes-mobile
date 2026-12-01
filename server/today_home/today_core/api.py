@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import tempfile
@@ -48,6 +49,8 @@ def require_session(request: Request):
     if request.method != "GET" and origin and urlsplit(origin).netloc != request.url.netloc:
         raise HTTPException(403, detail={"code": "cross_origin_write"})
 
+
+logger = logging.getLogger(__name__)
 
 class Refresh(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -182,6 +185,7 @@ def create_router(
     launch=None,
     manaba_verifier=sources.verify_manaba_session,
     manaba_auto_login=sources.login_manaba_with_credentials,
+    manaba_prepare=sources.manaba,
 ):
     router = APIRouter(dependencies=[Depends(require_session)])
 
@@ -194,6 +198,12 @@ def create_router(
 
     def run(store, home, profile, request_id):
         try:
+            try:
+                # Only this service holds the credential key; the gateway that runs the agent does
+                # not. Renew the manaba session here, before the agent reads it.
+                manaba_prepare(home, store.settings())
+            except Exception:
+                logger.warning("manaba session could not be prepared")
             answer = model(profile, store, request_id)
             inputs = store.cached_inputs(request_id)
             store.finish(request_id, inputs, answer)

@@ -2,16 +2,17 @@ package com.m57.hermescontrol.botscreen
 
 import android.content.Context
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import com.m57.hermescontrol.R
 import com.m57.hermescontrol.data.ws.DisplayControl
@@ -131,7 +132,8 @@ class BotScreenTouchpadUiTest {
         compose.onNodeWithTag("bot_screen_touchpad").assertIsDisplayed()
         compose.onNodeWithText(context().getString(R.string.bot_screen_touchpad_locked)).assertIsDisplayed()
         compose.onNodeWithTag("bot_screen_keyboard_toggle").assertDoesNotExist()
-        compose.onNodeWithTag("bot_screen_touchpad_left").performClick()
+        compose.onNodeWithTag("bot_screen_touchpad_surface").performClick()
+        compose.onNodeWithTag("bot_screen_display_touchpad").performClick()
         compose.runOnIdle {
             assertTrue(controller.clicks.isEmpty())
             assertTrue(controller.buttonEvents.isEmpty())
@@ -172,21 +174,25 @@ class BotScreenTouchpadUiTest {
 
         compose.onNodeWithTag("bot_screen_touchpad").assertIsDisplayed()
         compose.onNodeWithTag("bot_screen_keyboard_bar").assertDoesNotExist()
-        compose.onNodeWithTag("bot_screen_touchpad_left").performClick()
-        compose.onNodeWithTag("bot_screen_touchpad_right").performClick()
-        compose.onNodeWithTag("bot_screen_touchpad_left").performSemanticsAction(SemanticsActions.OnClick)
-        compose.onNodeWithTag("bot_screen_touchpad_right").performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithTag("bot_screen_touchpad_left").assertDoesNotExist()
+        compose.onNodeWithTag("bot_screen_touchpad_right").assertDoesNotExist()
+        // The pad and the live picture take the same gestures: tap, and two-finger tap for the right button.
+        for (tag in listOf("bot_screen_touchpad_surface", "bot_screen_display_touchpad")) {
+            compose.onNodeWithTag(tag).performTouchInput { click() }
+            compose.onNodeWithTag(tag).performTouchInput {
+                down(0, center)
+                down(1, center + Offset(60f, 0f))
+                advanceEventTime(60)
+                up(1)
+                up(0)
+            }
+        }
         compose.runOnIdle {
             assertEquals(
-                listOf(
-                    TouchpadButton.LEFT to true,
-                    TouchpadButton.LEFT to false,
-                    TouchpadButton.RIGHT to true,
-                    TouchpadButton.RIGHT to false,
-                ),
-                controller.buttonEvents,
+                listOf(TouchpadButton.LEFT, TouchpadButton.RIGHT, TouchpadButton.LEFT, TouchpadButton.RIGHT),
+                controller.clicks,
             )
-            assertEquals(listOf(TouchpadButton.LEFT, TouchpadButton.RIGHT), controller.clicks)
+            assertTrue(controller.buttonEvents.isEmpty())
         }
 
         compose.onNodeWithTag("bot_screen_keyboard_toggle").performClick()

@@ -442,7 +442,9 @@ internal fun TodayHubHomeBlock(
         val manabaLogin = attention.firstOrNull { it.id == "manaba" && it.state in setOf("auth_required", "setup_required") }
         if (autoCheckEnabled && attention.isNotEmpty()) {
             Spacer(Modifier.height(spacing.xs))
-            if (manabaLogin != null) {
+            if (manabaLogin != null && todayPlan.signingInToManaba) {
+                Text("manaba に自動ログインしています…", style = MaterialTheme.typography.bodySmall, color = muted)
+            } else if (manabaLogin != null) {
                 InlineNotice(
                     text = "manaba：${todayCoverageLabel(manabaLogin.state)}",
                     tone = NoticeTone.Warning,
