@@ -96,6 +96,15 @@ class LifecycleTests(unittest.TestCase):
         server = "app = FastAPI(lifespan=_lifespan)\n_mount_plugin_api_routes()\n"
         loader = 'def _mount_plugin_api_routes():\n from hermes_cli.web_server import app\n app.include_router(router, prefix=f"/api/plugins/{plugin[\'name\']}")\n'
         deployment.check_host_contract(server, loader)
+        modern_server = "app = FastAPI(lifespan=app_lifespan)\n_mount_plugin_api_routes()\n"
+        modern_loader = (
+            "def _mount_plugin_api_routes():\n"
+            " from hermes_cli.web_server import app\n"
+            " _mount_one_plugin_api(app, plugin, enabled, disabled)\n"
+            "def _mount_one_plugin_api(app, plugin, enabled, disabled):\n"
+            " app.include_router(router, prefix=f\"/api/plugins/{plugin['name']}\", dependencies=[Depends(scope)])\n"
+        )
+        deployment.check_host_contract(modern_server, modern_loader)
         with self.assertRaises(RuntimeError):
             deployment.check_host_contract("app = FastAPI(lifespan=_lifespan)\nasync def _lifespan(app):\n _mount_plugin_api_routes()\n", loader)
         with self.assertRaises(RuntimeError):

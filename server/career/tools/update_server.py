@@ -268,6 +268,10 @@ print('MOUNT_CONTRACT_OK: static installed loader and inert FastAPI lifecycle; n
 
 
 PROBE_RUNTIME = r'''
+try:
+    import hermes_bootstrap  # noqa: F401
+except ImportError:
+    pass
 import importlib.util, inspect, pathlib
 import yaml
 from run_agent import AIAgent

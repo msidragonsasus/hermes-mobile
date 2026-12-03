@@ -126,21 +126,37 @@ def check_host_contract(server_source, dashboard_source):
                     any(isinstance(target, ast.Name) and target.id == "app" for target in node.targets) and
                     isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and
                     node.value.func.id == "FastAPI" and any(keyword.arg == "lifespan" and
-                    isinstance(keyword.value, ast.Name) and keyword.value.id == "_lifespan" for keyword in node.value.keywords)]
+                    isinstance(keyword.value, ast.Name) and keyword.value.id in {"_lifespan", "app_lifespan"} for keyword in node.value.keywords)]
     if len(mounts) != 1 or top_mounts != mounts or len(applications) != 1 or applications[0].lineno >= mounts[0].lineno:
         raise RuntimeError("Unsupported Dashboard mount lifecycle")
     dashboard = ast.parse(dashboard_source)
-    loaders = [node for node in dashboard.body if isinstance(node, ast.FunctionDef) and node.name == "_mount_plugin_api_routes"]
-    if len(loaders) != 1:
+    functions = {node.name: node for node in dashboard.body if isinstance(node, ast.FunctionDef)}
+    loader = functions.get("_mount_plugin_api_routes")
+    if loader is None or sum(isinstance(node, ast.FunctionDef) and node.name == "_mount_plugin_api_routes" for node in dashboard.body) != 1:
         raise RuntimeError("Unsupported Dashboard loader")
-    loader = loaders[0]
     imports_app = any(isinstance(node, ast.ImportFrom) and node.module == "hermes_cli.web_server" and
                       any(alias.name == "app" and alias.asname is None for alias in node.names) for node in ast.walk(loader))
-    includes = [node for node in ast.walk(loader) if isinstance(node, ast.Call) and
+    target_fn = loader
+    if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_mount_one_plugin_api"
+           for node in ast.walk(loader)):
+        target_fn = functions.get("_mount_one_plugin_api")
+        if target_fn is None:
+            raise RuntimeError("Unsupported Dashboard loader")
+    includes = [node for node in ast.walk(target_fn) if isinstance(node, ast.Call) and
                 isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and
                 node.func.value.id == "app" and node.func.attr == "include_router"]
-    expected = ast.parse('app.include_router(router, prefix=f"/api/plugins/{plugin[\'name\']}")', mode="eval").body
-    if not imports_app or len(includes) != 1 or ast.dump(includes[0], include_attributes=False) != ast.dump(expected, include_attributes=False):
+    expected_prefix = ast.parse('f"/api/plugins/{plugin[\'name\']}"', mode="eval").body
+    expected_router = ast.parse("router", mode="eval").body
+    valid_include = (
+        len(includes) == 1
+        and len(includes[0].args) == 1
+        and ast.dump(includes[0].args[0], include_attributes=False) == ast.dump(expected_router, include_attributes=False)
+        and any(
+            kw.arg == "prefix" and ast.dump(kw.value, include_attributes=False) == ast.dump(expected_prefix, include_attributes=False)
+            for kw in includes[0].keywords
+        )
+    )
+    if not imports_app or not valid_include:
         raise RuntimeError("Unsupported Dashboard router inclusion")
 
 
