@@ -209,11 +209,14 @@ class CareerBrowserRenderingTest {
                         <p><a href="/company?token=fixture#private">Open company</a>
                         <a href="javascript:void(0)">Ignored format</a>
                         <a href="https://portal.test/item?token=fixture">https://portal.test/item?token=fixture</a></p>
-                        <nav>private-nav</nav><footer>private-footer</footer><textarea>private-text</textarea>
-                        <form><p>private-form</p><input type="password" value="private-password"></form>
+                        <nav>private-nav</nav><footer>private-footer</footer>
+                        <form><p>private-form</p><textarea>private-text</textarea>
+                        <p contenteditable>private-editor</p><input type="password" value="private-password"></form>
+                        <input type="hidden" value="private-hidden-input">
+                        <input autocomplete="one-time-code" value="private-otp">
                         <p hidden>private-hidden</p><p aria-hidden="true">private-aria</p>
                         <p style="visibility:hidden">private-css</p><p style="height:0">private-rect</p>
-                        <p contenteditable>private-editor</p><button>private-button</button>
+                        <button>private-button</button>
                     `);
                     window.getSelection().selectAllChildren(document.getElementById('selected'));
                     """.trimIndent(),
@@ -320,6 +323,112 @@ class CareerBrowserRenderingTest {
                 assertTrue(draft.body.contains("Bring student ID."))
                 assertFalse(draft.body.contains("secret-form"))
                 assertFalse(draft.body.contains("token="))
+            } finally {
+                onMain { browser.dispose() }
+            }
+        }
+    }
+
+    @Test
+    fun captureIncludesDeepIframeEsFormValuesAndFloatContainersWhileFilteringSecrets() {
+        MockWebServer().use { server ->
+            val address = server.url("/es-shell").toString()
+            val finished = AtomicInteger()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        when (request.path) {
+                            "/es-shell" -> {
+                                val openDivs = "<div>".repeat(10)
+                                val closeDivs = "</div>".repeat(10)
+                                html(
+                                    """<body>$openDivs""" +
+                                        """<iframe src="/es-form" style="width:100%;height:600px"></iframe>""" +
+                                        """$closeDivs</body>""",
+                                )
+                            }
+
+                            "/es-form" -> {
+                                html(
+                                    """
+                                    <body>
+                                      <h2>エントリーシート入力</h2>
+                                      <form id="es">
+                                        <input type="password" style="display:none" value="decoy-secret">
+                                        <table>
+                                          <tr>
+                                            <th>設問1 志望動機</th>
+                                            <td><textarea id="q1" maxlength="400">初期値</textarea></td>
+                                          </tr>
+                                          <tr>
+                                            <th>設問2 研究内容</th>
+                                            <td><textarea id="q2" maxlength="300"></textarea></td>
+                                          </tr>
+                                          <tr>
+                                            <th>希望職種</th>
+                                            <td>
+                                              <select>
+                                                <option value="a">営業</option>
+                                                <option value="b" selected>研究開発</option>
+                                              </select>
+                                            </td>
+                                          </tr>
+                                        </table>
+                                        <div class="float-wrap">
+                                          <div style="float:left">設問3 勤務地希望</div>
+                                          <div style="float:left">
+                                            <input id="loc1" type="radio" name="loc" checked style="opacity:0;width:0;height:0">
+                                            <label for="loc1">全国転勤可</label>
+                                            <input type="text" value="東京本社">
+                                          </div>
+                                        </div>
+                                        <div id="rich" contenteditable="true">補足メモ内容</div>
+                                        <div id="shadow-host"></div>
+                                      </form>
+                                      <form id="login">
+                                        <p>login-secret-text</p>
+                                        <input type="password" value="pw-secret">
+                                      </form>
+                                      <script>
+                                        document.getElementById('q1').value = '社会インフラを支えたいです。';
+                                        const shadow = document.getElementById('shadow-host').attachShadow({mode: 'open'});
+                                        shadow.innerHTML = '<p>設問4 自己PR</p><textarea>粘り強くやり抜きます。</textarea>';
+                                      </script>
+                                    </body>
+                                    """.trimIndent(),
+                                )
+                            }
+
+                            else -> {
+                                MockResponse().setResponseCode(404)
+                            }
+                        }
+                }
+            val browser = launchBrowser(address, finished, AtomicInteger())
+            try {
+                waitUntil(15_000) { finished.get() == 1 }
+                val draft =
+                    checkNotNull(
+                        careerCapturedPage(
+                            evaluate(browser, CAPTURE_PAGE),
+                            "https://portal.test/es-shell?token=secret",
+                        ),
+                    )
+                assertEquals("エントリーシート入力", draft.title)
+                assertTrue(draft.body.contains("設問1 志望動機"))
+                assertTrue(draft.body.contains("社会インフラを支えたいです。"))
+                assertTrue(draft.body.contains("設問2 研究内容"))
+                assertTrue(draft.body.contains("（未入力・最大300文字）"))
+                assertTrue(draft.body.contains("研究開発"))
+                assertTrue(draft.body.contains("設問3 勤務地希望"))
+                assertTrue(draft.body.contains("[x] 全国転勤可"))
+                assertTrue(draft.body.contains("東京本社"))
+                assertTrue(draft.body.contains("補足メモ内容"))
+                assertTrue(draft.body.contains("設問4 自己PR"))
+                assertTrue(draft.body.contains("粘り強くやり抜きます。"))
+                assertFalse(draft.body.contains("decoy-secret"))
+                assertFalse(draft.body.contains("login-secret-text"))
+                assertFalse(draft.body.contains("pw-secret"))
             } finally {
                 onMain { browser.dispose() }
             }
