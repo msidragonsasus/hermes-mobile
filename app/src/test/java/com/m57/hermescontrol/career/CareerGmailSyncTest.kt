@@ -68,6 +68,22 @@ class CareerGmailSyncTest {
         }
 
     @Test
+    fun longBodiesFitTheServerUploadLimit() =
+        runBlocking {
+            val body = "\u0000".repeat(100_000)
+            val batches = mutableListOf<Int>()
+            coEvery { gmail.readMessage(any(), any(), any()) } coAnswers { message(secondArg()).copy(body = body) }
+            coEvery { repository.importClientMail(auth.accountEmail, any(), "a") } coAnswers {
+                val messages = secondArg<List<CareerClientMailMessage>>()
+                if (messages.isNotEmpty()) batches.add(messages.size)
+                JsonObject(emptyMap())
+            }
+            sync.collect(auth, "a", false) { _, _ -> }
+            assertEquals(100, batches.sum())
+            assertTrue(batches.all { it <= 6 })
+        }
+
+    @Test
     fun failedChunkResumesAfterLastAcknowledgedChunk() =
         runBlocking {
             coEvery { gmail.readMessage(any(), "a", any()) } throws IOException("offline")

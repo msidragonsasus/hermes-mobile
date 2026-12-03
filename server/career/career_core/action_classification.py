@@ -52,6 +52,11 @@ class ActionSource:
         return hashlib.sha256(self.text.encode("utf-8")).hexdigest()
 
 
+def mail_action_text(subject, body):
+    from .collection_store import clean_excerpt
+    return clean_excerpt(subject, 300) + "\n" + clean_excerpt(body, 30_000)
+
+
 def normalized(value):
     return " ".join(unicodedata.normalize("NFKC", value).split()).casefold()
 
@@ -203,7 +208,7 @@ def classify_saved_mail_actions(store, profile, classifier, limit=100, *, max_pa
                 continue
             content = view.content(item["id"], item["version"], profile)
             source = ActionSource(item["id"], item["version"], item["target"]["company_id"],
-                                  content["title"] + "\n" + content["body"], item["deadline"])
+                                  mail_action_text(content["title"], content["body"]), item["deadline"])
             # Ambiguous or undated mail is preserved without model transmission.
             if not source.deadline or exact_deadlines(source.text) != {source.deadline}:
                 continue
@@ -260,7 +265,7 @@ def classify_saved_mail_actions(store, profile, classifier, limit=100, *, max_pa
             row = db.execute("SELECT subject,body,company_id FROM career_mail_messages WHERE account_id=? AND message_id=?",
                              (target["account_id"], target["source_id"])).fetchone()
             if (not row or settings.get("account_id") != target["account_id"] or row["company_id"] != source.company_id
-                    or hashlib.sha256((row["subject"] + "\n" + row["body"]).encode("utf-8")).hexdigest() != source.content_hash):
+                    or hashlib.sha256((row["subject"] + "\n" + row["body"]).encode("utf-8")).hexdigest() != item["content_hash"]):
                 raise CareerError("home_changed", "元メールが更新されました。分類をやり直してください。", 409)
             store.set_meta(db, cache_key(profile, source), dict(content_hash=source.content_hash, result=result,
                            execution=getattr(classifier, "execution", None)))

@@ -55,6 +55,19 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(subject, content["title"])
         self.assertEqual(item["content_hash"], hashlib.sha256((content["title"] + "\n" + content["body"]).encode("utf-8")).hexdigest())
 
+    def test_mail_card_and_reader_preserve_source_text(self):
+        name = "テスト社 https://example.test/company パスワード: password-test"
+        self.put("companies", "c", name=name, user_priority="high")
+        subject = "選考結果のご案内 https://example.test/result ログインID: candidate-test"
+        body = "ログインID: candidate-test\nパスワード: password-test\nOTP: 012345\nhttps://example.test/sign-in"
+        self.message(subject=subject, body=body)
+        item = self.items()[0]
+        self.assertEqual(subject, item["title"])
+        self.assertIn(name, item["detail"])
+        content = self.view.content(item["id"], item["version"])
+        self.assertEqual(subject, content["title"])
+        self.assertEqual(body, content["body"])
+
     def test_interest_window_precision_and_closed_exclusions(self):
         self.put("offers", "o", company_id="c", title="応募", deadline="2026-09-18")
         item = self.items()[0]

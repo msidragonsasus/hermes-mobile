@@ -1,8 +1,8 @@
 """Validated import for Gmail messages read by the Android program.
 
 The Google access token never leaves Android. This module accepts only normalized
-message fields, re-checks exact sender assignments, sanitizes stored text through
-MailStore/CollectionStore, and does not expose collection to the coach tools.
+message fields, re-checks exact sender assignments and saves separate mail and
+sanitized evidence views.
 """
 from datetime import datetime
 import re
@@ -10,7 +10,7 @@ import re
 from .collection_store import CollectionStore
 from .gmail_reader import account_reference
 from .mail_collector import MailCollector
-from .mail_store import MailStore, normalize_address
+from .mail_store import MAX_MAIL_BODY, MailStore, normalize_address
 from .store import CareerError
 
 
@@ -89,14 +89,10 @@ class ClientMailImporter:
             raise ValueError("Invalid message ID")
         allowed = {sender for sender, companies in self.mail.active_assignments().items() if company_id in companies}
         messages = []
-        with self.store.connect() as db:
-            for identity in dict.fromkeys(ids):
-                row = db.execute("SELECT * FROM career_mail_messages WHERE account_id=? AND message_id=?",
-                                 (account, identity)).fetchone()
-                if row and row["sender_address"] in allowed:
-                    messages.append({"id": row["message_id"], **{field: row[field] for field in
-                        ("thread_id", "sender_address", "from_text", "subject", "snippet", "body", "locator", "received_at")},
-                        "gmail_unread": bool(row["gmail_unread"])})
+        for row in self.mail.cached(account, dict.fromkeys(ids)).values():
+            if row["sender_address"] in allowed:
+                messages.append({"from_text": row["from"], "body": row["text"], **{field: row[field] for field in
+                    ("id", "thread_id", "sender_address", "subject", "snippet", "locator", "received_at", "gmail_unread")}})
         if messages:
             self.ingest({"account_email": payload["account_email"], "company_id": company_id, "messages": messages})
         return {"cached_ids": [message["id"] for message in messages]}
@@ -119,7 +115,7 @@ class ClientMailImporter:
         if not isinstance(received_at, str) or len(received_at) > 64:
             raise ValueError("Invalid received time")
         datetime.fromisoformat(received_at.replace("Z", "+00:00"))
-        limits = {"from_text": 300, "subject": 300, "snippet": 500, "body": 30000}
+        limits = {"from_text": 300, "subject": 300, "snippet": 500, "body": MAX_MAIL_BODY}
         for key, maximum in limits.items():
             if not isinstance(value[key], str) or len(value[key]) > maximum:
                 raise ValueError("Invalid mail text")

@@ -153,6 +153,29 @@ class SyncTests(unittest.TestCase):
         self.step()
         self.assertEqual(['profile', 'history'], [r for r, _ in self.api.calls[count:]])
 
+    def test_idle_sync_refreshes_legacy_rows_without_restarting_history(self):
+        self.api.add('a1', 'jobs@example.test')
+        self.api.add('a2', 'jobs@example.test')
+        self.drain()
+        self.api.error = ('a2', 'mail_message_missing', 0)
+        self.api.messages['a1']['payload']['body']['data'] = base64.urlsafe_b64encode(
+            b'Password: synthetic\nhttps://example.test/login').decode()
+        with self.store.transaction() as db:
+            db.execute("UPDATE career_mail_messages SET body='legacy' WHERE account_id=?", (self.account,))
+            db.execute("DELETE FROM career_mail_raw_state WHERE account_id=?", (self.account,))
+        before = self.state()
+        self.assertEqual(['legacy', 'legacy'], [mail['body'] for mail in self.mail.messages('a')])
+        self.step()
+        self.assertEqual([], self.mail.pending_raw_refresh_ids(self.account, {'jobs@example.test'}))
+        self.assertEqual({'a1'}, set(self.mail.cached(self.account, ['a1', 'a2'])))
+        self.assertEqual({'a1': 'Password: synthetic\nhttps://example.test/login', 'a2': 'legacy'},
+                         {mail['message_id']: mail['body'] for mail in self.mail.messages('a')})
+        self.assertEqual(before['jobs'], self.state()['jobs'])
+        self.assertEqual(before['delta'], self.state()['delta'])
+        calls = len(self.api.calls)
+        self.step()
+        self.assertEqual(calls, len(self.api.calls))
+
     def test_partial_error_keeps_cursor_retries_only_missing_and_honors_wait(self):
         self.drain()
         before = self.state()['delta']['history_id']

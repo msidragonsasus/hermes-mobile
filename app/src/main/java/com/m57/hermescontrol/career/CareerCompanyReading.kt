@@ -206,18 +206,29 @@ internal fun CareerMailBodySheet(
 internal fun linkedMailBody(body: String): AnnotatedString {
     val uri = LocalUriHandler.current
     val style = SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline)
-    return AnnotatedString
+    return linkedMailBody(body, style, uri::openUri)
+}
+
+private val MAIL_URL = Regex("""https?://[^\s\p{Z}<>"'（）「」『』【】《》。、]+""", RegexOption.IGNORE_CASE)
+
+internal fun linkedMailBody(
+    body: String,
+    style: SpanStyle,
+    openUrl: (String) -> Unit,
+): AnnotatedString =
+    AnnotatedString
         .Builder()
         .apply {
             var cursor = 0
-            Regex("https?://[^\\s<>\"']+").findAll(body).forEach { match ->
-                val url = match.value.trimEnd('.', ',', '。', '、', ')', '）', ']', '】')
+            MAIL_URL.findAll(body).forEach { match ->
+                val url =
+                    match.value.trimEnd('.', ',', ')', ']').takeIf { it.length > it.indexOf("://") + 3 }
+                        ?: return@forEach
                 append(body.substring(cursor, match.range.first))
-                pushLink(LinkAnnotation.Url(url, TextLinkStyles(style = style)) { uri.openUri(url) })
+                pushLink(LinkAnnotation.Url(url, TextLinkStyles(style = style)) { openUrl(url) })
                 append(url)
                 pop()
                 cursor = match.range.first + url.length
             }
             append(body.substring(cursor))
         }.toAnnotatedString()
-}

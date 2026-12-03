@@ -4,9 +4,9 @@ import hashlib
 import re
 from datetime import datetime, timedelta, timezone
 from email.utils import parseaddr
+from html.parser import HTMLParser
 
-from .collection_store import clean_excerpt
-from .mail_store import normalize_address
+from .mail_store import MAX_MAIL_BODY, normalize_address, preserve_mail_text
 from .store import CareerError
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me/"
@@ -18,40 +18,83 @@ def account_reference(address):
     return "gmail-" + hashlib.sha256(address.strip().lower().encode()).hexdigest()[:32]
 
 
-def text_parts(payload):
-    parts = []
-    if payload.get("mimeType") == "text/plain" and payload.get("body", {}).get("data"):
-        try:
-            parts.append(base64.urlsafe_b64decode(payload["body"]["data"] + "===").decode("utf-8", errors="replace"))
-        except (ValueError, TypeError):
-            raise CareerError("mail_unreadable", "メール本文の形式を確認できません。", 503) from None
-    for child in payload.get("parts", []):
-        parts.extend(text_parts(child))
-        if parts and payload.get("mimeType") == "multipart/alternative":
-            break
-    if not parts and payload.get("mimeType") == "text/html" and payload.get("body", {}).get("data"):
-        from html.parser import HTMLParser
-        class MailText(HTMLParser):
-            def __init__(self):
-                super().__init__()
-                self.text, self.hidden = [], 0
-            def handle_starttag(self, tag, attrs):
-                if tag in {"script", "style", "noscript"}:
-                    self.hidden += 1
-            def handle_endtag(self, tag):
-                if tag in {"script", "style", "noscript"}:
-                    self.hidden = max(0, self.hidden - 1)
-            def handle_data(self, data):
-                if not self.hidden and data.strip():
-                    self.text.append(data)
-        parser = MailText()
-        try:
-            parser.feed(base64.urlsafe_b64decode(payload["body"]["data"] + "===").decode("utf-8", errors="replace"))
-            parts.append("\n".join(parser.text))
-        except (ValueError, TypeError):
-            raise CareerError("mail_unreadable", "メール本文の形式を確認できません。", 503) from None
-    return parts
+class MailText(HTMLParser):
+    hidden_tags = {"script", "style", "noscript"}
+    line_ends = {"p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6"}
 
+    def __init__(self):
+        super().__init__()
+        self.text, self.links, self.hidden = [], [], 0
+        self.anchor = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.hidden_tags:
+            self.hidden += 1
+        if self.hidden:
+            return
+        if tag == "br":
+            self.text.append("\n")
+        if tag == "a":
+            self.handle_endtag("a")
+            href = (dict(attrs).get("href") or "").strip()
+            if href.lower().startswith(("http://", "https://")):
+                self.anchor = (href, len(self.text))
+
+    def handle_endtag(self, tag):
+        if tag in self.hidden_tags:
+            self.hidden = max(0, self.hidden - 1)
+        if self.hidden:
+            return
+        if tag in self.line_ends:
+            self.text.append("\n")
+        if tag == "a" and self.anchor:
+            href, start = self.anchor
+            self.anchor = None
+            self.links.append(href)
+            label = "".join(self.text[start:]).strip()
+            if href not in label:
+                self.text.append(f" ({href})" if label else href)
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.text.append(data)
+
+    def close(self):
+        super().close()
+        self.handle_endtag("a")
+
+
+def text_parts(payload, html_links=None):
+    mime = payload.get("mimeType")
+    data = payload.get("body", {}).get("data")
+    if data and mime in {"text/plain", "text/html"}:
+        try:
+            text = base64.urlsafe_b64decode(data + "===").decode("utf-8", errors="replace")
+            if mime == "text/plain":
+                return [text]
+            parser = MailText()
+            parser.feed(text)
+            parser.close()
+        except (ValueError, TypeError):
+            raise CareerError("mail_unreadable", "メール本文の形式を確認できません。", 503) from None
+        if html_links is not None:
+            html_links.extend(parser.links)
+        return ["\n".join(line.strip() for line in "".join(parser.text).splitlines() if line.strip())]
+
+    children = payload.get("parts", [])
+    if mime != "multipart/alternative":
+        return [part for child in children for part in text_parts(child, html_links)]
+
+    # Keep the plain-text alternative when available, including URLs omitted from it.
+    links, alternatives = [], []
+    for child in sorted(children, key=lambda part: part.get("mimeType") != "text/plain"):
+        alternatives.extend(filter(str.strip, text_parts(child, links)))
+    if html_links is not None:
+        html_links.extend(links)
+    if not alternatives:
+        return []
+    preferred = alternatives[0]
+    return [preferred, *(href for href in dict.fromkeys(links) if href not in preferred)]
 
 class GmailReader:
     def __init__(self, account_id, *, api=None, should_cancel=lambda: False):
@@ -161,9 +204,9 @@ class GmailReader:
                 continue
             try:
                 message = {"id": item["id"], "thread_id": value.get("threadId", item["id"]),
-                    "subject": clean_excerpt(headers.get("subject", ""), 300), "from": clean_excerpt(headers.get("from", ""), 300),
-                    "sender_address": address, "snippet": clean_excerpt(value.get("snippet", ""), 500),
-                    "text": clean_excerpt("\n".join(text_parts(value.get("payload", {}))), 30000),
+                    "subject": preserve_mail_text(headers.get("subject", ""), 300), "from": preserve_mail_text(headers.get("from", ""), 300),
+                    "sender_address": address, "snippet": preserve_mail_text(value.get("snippet", ""), 500),
+                    "text": preserve_mail_text("\n".join(text_parts(value.get("payload", {}))), MAX_MAIL_BODY),
                     "locator": "https://mail.google.com/mail/#all/" + item["id"],
                     "gmail_unread": "UNREAD" in value.get("labelIds", []),
                     "received_at": datetime.fromtimestamp(int(value["internalDate"]) / 1000, timezone.utc).isoformat()}
@@ -231,10 +274,10 @@ class GmailReader:
             full_sender = parseaddr(headers.get("from", ""))[1].lower()
             if full_sender != sender_address or full_sender not in senders:
                 raise CareerError("mail_source_changed", "メールの送信元を再確認してください。", 409)
-            text = clean_excerpt("\n".join(text_parts(value.get("payload", {}))), 30000)
+            text = preserve_mail_text("\n".join(text_parts(value.get("payload", {}))), MAX_MAIL_BODY)
             messages.append({"id": message_id, "thread_id": value.get("threadId", message_id),
-                             "subject": clean_excerpt(headers.get("subject", ""), 300), "from": clean_excerpt(headers.get("from", ""), 300),
-                             "sender_address": full_sender, "snippet": clean_excerpt(value.get("snippet", ""), 500), "text": text,
+                             "subject": preserve_mail_text(headers.get("subject", ""), 300), "from": preserve_mail_text(headers.get("from", ""), 300),
+                             "sender_address": full_sender, "snippet": preserve_mail_text(value.get("snippet", ""), 500), "text": text,
                              "locator": "https://mail.google.com/mail/#all/" + message_id,
                              "gmail_unread": "UNREAD" in value.get("labelIds", []),
                              "received_at": datetime.fromtimestamp(int(value["internalDate"]) / 1000, timezone.utc).isoformat()})

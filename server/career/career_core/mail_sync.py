@@ -97,7 +97,8 @@ class MailSync:
         state = copy.deepcopy(state)
         rate_ceiling = self._rate_ceiling(measured)
         state['requests_per_second'] = min(state.get('requests_per_second', rate_ceiling), rate_ceiling)
-        if (state.get('rules') == rule_map(assignments) and state.get('delta_checked_at')
+        raw_refresh_ids = self.mail.pending_raw_refresh_ids(account, assignments)
+        if (not raw_refresh_ids and state.get('rules') == rule_map(assignments) and state.get('delta_checked_at')
                 and requested <= state.get('completed_generation', 0)
                 and 'started_at' not in state['delta'] and all(j['done'] for j in state['jobs'])
                 and at - state['delta_checked_at'] < INTERVAL):
@@ -129,6 +130,7 @@ class MailSync:
             due = (bool(delta.get('started_at')) or requested > state.get('completed_generation', 0)
                    or at - state.get('delta_checked_at', 0) >= INTERVAL)
             job = None
+            refreshing_raw = False
             if due:
                 lane = delta
                 if 'started_at' not in delta:
@@ -160,11 +162,15 @@ class MailSync:
             else:
                 recent = [j for j in state['jobs'] if not j['done'] and j['phase'] == 'recent']
                 jobs = recent or [j for j in state['jobs'] if not j['done']]
-                if not jobs:
+                refreshing_raw = not recent and bool(raw_refresh_ids)
+                if refreshing_raw:
+                    lane = {'pending': raw_refresh_ids}
+                elif jobs:
+                    job = lane = jobs[0]
+                else:
                     return {'state': 'unchanged', 'changed': 0,
                             'delay': max(1, INTERVAL - (at - state.get('delta_checked_at', 0)))}
-                job, lane = jobs[0], jobs[0]
-                if 'pending' not in job:
+                if job is not None and 'pending' not in job:
                     try:
                         page = reader.search_ids(job['query'], job.get('page_token'))
                     except CareerError as error:
@@ -177,18 +183,25 @@ class MailSync:
                         raise MailReadError('mail_page_stalled')
                     job['pending'] = list(dict.fromkeys(m['id'] for m in page.get('messages', [])))
                     job['next_page'] = page.get('nextPageToken')
-            # Persist discovered IDs before HTTP reads. On restart only unfinished IDs replay.
-            self._save(key, state, settings, should_cancel)
+            # Search/history IDs need a durable queue. Raw refresh IDs come from SQLite and
+            # remain pending until the message and its refresh state commit together.
+            if not refreshing_raw:
+                self._save(key, state, settings, should_cancel)
             ids = lane['pending'][:min(40, tuning['batch_size'] * tuning['concurrency'])]
             cached = self.mail.cached(account, ids)
             messages, completed, errors = reader.read_ids(ids, set(assignments), cached, tuning)
             with self.store.transaction() as db:
                 self._validate(db, settings, should_cancel)
-                changed = self.collector.persist(db, account, messages, notify=job is None)
-                lane['pending'] = [identity for identity in lane['pending'] if identity not in completed]
+                if refreshing_raw and self.mail.active_assignments(db) != assignments:
+                    raise CareerError('collection_cancelled', 'メール同期を停止しました。保存済みメールは保持しています。', 409)
+                changed = self.collector.persist(db, account, messages, notify=job is None and not refreshing_raw)
+                if refreshing_raw:
+                    self.mail.finish_unavailable_raw_refreshes(db, account, completed - {m['id'] for m in messages})
+                else:
+                    lane['pending'] = [identity for identity in lane['pending'] if identity not in completed]
                 state['scanned_ids'] = state.get('scanned_ids', 0) + len(completed)
                 state['saved_messages'] = state.get('saved_messages', 0) + len([m for m in messages if m['id'] not in cached])
-                if not lane['pending']:
+                if not refreshing_raw and not lane['pending']:
                     lane.pop('pending')
                     token = lane.pop('next_page', None)
                     if token:

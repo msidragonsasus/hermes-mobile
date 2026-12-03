@@ -13,6 +13,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.jsoup.Jsoup
+import org.jsoup.nodes.TextNode
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.Instant
@@ -92,7 +94,7 @@ internal class CareerGmailClient(
             message.string("internalDate").toLongOrNull()
                 ?: throw IllegalStateException("メールの受信時刻を確認できませんでした。")
         val payload = message["payload"]?.jsonObject ?: JsonObject(emptyMap())
-        val snippet = message.string("snippet").normalizeWhitespace().take(MAX_SNIPPET)
+        val snippet = message.string("snippet").trim().take(MAX_SNIPPET)
         val body = payload.readableBody().ifBlank { snippet }.take(MAX_BODY)
         return CareerClientMailMessage(
             id = messageId,
@@ -175,14 +177,17 @@ internal class CareerGmailClient(
     private fun JsonObject.string(name: String): String = get(name)?.jsonPrimitive?.contentOrNull.orEmpty()
 
     private fun JsonObject.readableBody(): String {
-        findBodyData(
-            "text/plain",
-        )?.decodeBase64Url()?.normalizeMailBody()?.takeIf { it.isNotBlank() }?.let { return it }
-        findBodyData(
-            "text/html",
-        )?.decodeBase64Url()?.stripHtml()?.normalizeMailBody()?.takeIf { it.isNotBlank() }?.let {
-            return it
+        val plain = findBodyData("text/plain")?.decodeBase64Url()?.normalizeMailBody().orEmpty()
+        val html = findBodyData("text/html")?.decodeBase64Url()
+        if (html != null) {
+            val links = mutableListOf<String>()
+            val rendered = html.stripHtml(links)
+            if (plain.isNotBlank()) {
+                return (listOf(plain) + links.distinct().filterNot { it in plain }).joinToString("\n")
+            }
+            if (rendered.isNotBlank()) return rendered
         }
+        if (plain.isNotBlank()) return plain
         return get("body")
             ?.jsonObject
             ?.string("data")
@@ -207,7 +212,7 @@ internal class CareerGmailClient(
     private companion object {
         const val GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me/"
         const val MAX_SENDERS = 100
-        const val MAX_BODY = 30_000
+        const val MAX_BODY = 100_000
         const val MAX_HEADER = 300
         const val MAX_SNIPPET = 500
         val MESSAGE_ID = Regex("[a-fA-F0-9]{1,100}")
@@ -270,18 +275,26 @@ private fun String.emailAddress(): String = substringAfterLast('<', this).substr
 private fun String.decodeBase64Url(): String =
     runCatching { String(Base64.getUrlDecoder().decode(this), StandardCharsets.UTF_8) }.getOrDefault("")
 
-private fun String.stripHtml(): String =
-    replace(Regex("(?is)<style.*?>.*?</style>"), " ")
-        .replace(Regex("(?is)<script.*?>.*?</script>"), " ")
-        .replace(Regex("(?i)<br\\s*/?>"), "\n")
-        .replace(Regex("(?i)</p>"), "\n")
-        .replace(Regex("<[^>]+>"), " ")
-
-private fun String.normalizeMailBody(): String =
-    lineSequence()
+internal fun String.stripHtml(links: MutableList<String> = mutableListOf()): String {
+    val body = Jsoup.parse(this).body()
+    body.select("script, style, noscript").remove()
+    body.select("a[href]").forEach { anchor ->
+        val href = anchor.attr("href").trim()
+        if (href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true)) {
+            links.add(href)
+            val label = anchor.wholeText().trim()
+            if (href !in label) anchor.appendChild(TextNode(if (label.isBlank()) href else " ($href)"))
+        }
+    }
+    body.select("p, div, li, tr, h1, h2, h3, h4, h5, h6").forEach { element ->
+        element.appendChild(TextNode("\n"))
+    }
+    return body
+        .wholeText()
+        .lineSequence()
         .map(String::trim)
         .filter(String::isNotBlank)
         .joinToString("\n")
-        .trim()
+}
 
-private fun String.normalizeWhitespace(): String = replace(Regex("\\s+"), " ").trim()
+private fun String.normalizeMailBody(): String = replace("\r\n", "\n").replace('\r', '\n').trim()

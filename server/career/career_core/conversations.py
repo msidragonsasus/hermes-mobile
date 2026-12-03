@@ -1,4 +1,5 @@
 """Explicit company/offer conversation scope; old conversations remain global."""
+from .collection_store import clean_excerpt
 from .store import CareerError
 
 
@@ -24,7 +25,10 @@ def accepted_sources(db, scope, refs, profile="default"):
                     row = None
         if not row:
             raise CareerError("source_scope_conflict", "資料と企業の紐付けを確認できません。", 409)
-        result.append(dict(row, kind=ref["kind"]))
+        selected = dict(row, kind=ref["kind"])
+        if ref["kind"] == "mail":
+            selected.update(subject=clean_excerpt(selected["subject"], 300), body=clean_excerpt(selected["body"], 30_000))
+        result.append(selected)
     return result
 
 

@@ -1,10 +1,13 @@
+import base64
 import tempfile
+from unittest.mock import Mock
 import unittest
 
 from career_core.coach_store import CoachStore
 from career_core.coach_tools import CoachTools
 from career_core.client_mail import ClientMailImporter
 from career_core.company_views import CompanyViews
+from career_core.gmail_reader import GmailReader, account_reference
 from career_core.mail_collector import MailCollector
 from career_core.mail_store import MailStore
 from career_core.store import CareerError, Store
@@ -71,7 +74,7 @@ class MailCollectionTests(unittest.TestCase):
         self.assertEqual("a1", CompanyViews(self.store).detail("company-a")["mail"][0]["message_id"])
         body = CompanyViews(self.store).detail("company-a")["mail"][0]["body"]
         self.assertIn("本文の続き", body)
-        self.assertNotIn("123456", body)
+        self.assertIn("123456", body)
         self.assertEqual(1, CompanyViews(self.store).overview()["companies"][0]["new_count"])
 
     def test_repeat_is_deduplicated_and_disabled_rule_keeps_saved_mail(self):
@@ -155,13 +158,15 @@ class MailCollectionTests(unittest.TestCase):
         with self.assertRaises(CareerError):
             tools.context({"mail_company_id": "company-b"}, run)
 
-    def test_android_program_imports_without_google_token_and_sanitizes_body(self):
+    def test_android_program_preserves_mail_and_sanitizes_evidence(self):
         payload = {
             "account_email": "jobhunt@example.test",
             "messages": [{
                 "id": "a1", "thread_id": "b1", "sender_address": "recruit-a@example.test",
-                "from_text": "採用担当 <recruit-a@example.test>", "subject": "面接のご案内",
-                "snippet": "日程をご確認ください", "body": "面接は9月30日です。\n認証コード: 123456\n詳細 https://example.test/t/secret",
+                "from_text": "採用担当 <recruit-a@example.test>", "subject": "面接のご案内 https://example.test/interview",
+                "snippet": "認証コード: 123456",
+                "body": ("面接は9月30日です。\n認証コード: 123456\n詳細 https://example.test/t/synthetic\n"
+                         "ログインID: candidate-test\nパスワード: password-test\n" + "続" * 35_000),
                 "locator": "https://mail.google.com/mail/#all/a1", "gmail_unread": True,
                 "received_at": "2026-09-14T01:00:00Z",
             }],
@@ -172,9 +177,17 @@ class MailCollectionTests(unittest.TestCase):
         self.assertFalse(self.mail.status()["fresh"])
         self.assertEqual(1, result["changed"])
         saved = CompanyViews(self.store).detail("company-a")["mail"][0]
-        self.assertIn("面接は9月30日です。", saved["body"])
-        self.assertNotIn("123456", saved["body"])
-        self.assertNotIn("secret", saved["body"])
+        for field in ("body", "subject", "snippet", "from_text"):
+            self.assertEqual(payload["messages"][0][field], saved[field])
+        evidence = MailCollector(self.store).collection.evidence("company-a")[0]
+        self.assertIn("[元資料のリンク]", evidence["excerpt"])
+        for value in ("123456", "candidate-test", "password-test", "https://example.test/"):
+            self.assertNotIn(value, evidence["excerpt"])
+        context_mail = self.mail.snapshot_page("company-a", self.mail.snapshot_bound())["messages"][0]
+        self.assertEqual("面接のご案内 [元資料のリンク]", context_mail["subject"])
+        self.assertEqual("", context_mail["snippet"])
+        for value in ("123456", "candidate-test", "password-test", "https://example.test/"):
+            self.assertNotIn(value, context_mail["body"])
         self.assertEqual(0, ClientMailImporter(self.store).ingest(payload)["changed"])
         self.mail.configure_sender("company-b", "recruit-a@example.test", True)
         self.assertEqual(1, ClientMailImporter(self.store).ingest(payload)["changed"])
@@ -182,6 +195,71 @@ class MailCollectionTests(unittest.TestCase):
         for company_id in ("company-a", "company-b"):
             self.assertEqual(["a1"], [row["message_id"] for row in self.mail.messages(company_id)])
             self.assertEqual(1, len(MailCollector(self.store).collection.evidence(company_id)))
+
+    def test_legacy_mail_stays_visible_until_android_reingests_it(self):
+        email = "jobs@example.test"
+        account = account_reference(email)
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO career_mail_messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (account, "a1", "b1", "company-a", "recruit-a@example.test",
+                        "採用担当", "面接のご案内", "", "詳細 [元資料のリンク]",
+                        "https://mail.google.com/mail/#all/a1", "2026-09-14T01:00:00Z", 1, "first", "last"))
+            db.execute("INSERT INTO career_mail_company_messages VALUES(?,?,?)", (account, "a1", "company-a"))
+        importer = ClientMailImporter(self.store)
+        cache_request = {"account_email": email, "company_id": "company-a", "message_ids": ["a1"]}
+        self.assertEqual("詳細 [元資料のリンク]", self.mail.messages("company-a")[0]["body"])
+        self.assertEqual({}, self.mail.cached(account, ["a1"]))
+        self.assertEqual({"cached_ids": []}, importer.reuse(cache_request))
+        body = "パスワード: sample\n詳細 https://example.test/login"
+        result = importer.ingest({"account_email": email, "messages": [{
+            "id": "a1", "thread_id": "b1", "sender_address": "recruit-a@example.test",
+            "from_text": "採用担当", "subject": "面接のご案内", "snippet": "",
+            "body": body, "locator": "https://mail.google.com/mail/#all/a1", "gmail_unread": True,
+            "received_at": "2026-09-14T01:00:00Z",
+        }]})
+        self.assertEqual(0, result["changed"])
+        self.assertEqual({"cached_ids": ["a1"]}, importer.reuse(cache_request))
+        saved = self.mail.messages("company-a")
+        self.assertEqual(1, len(saved))
+        self.assertEqual("first", saved[0]["first_observed_at"])
+        self.assertEqual(body, saved[0]["body"])
+
+    def test_gmail_reader_preserves_html_links_and_mail_fields_on_both_read_paths(self):
+        sender = "recruit-a@example.test"
+        email = "jobs@example.test"
+        html = ("""<h2>Login</h2><div>Login ID: candidate<br>Password: sample</div>"""
+                """<p><a href="https://example.test/?a=1&amp;b=2"><b>Open</b> portal</a></p>"""
+                """<p><a href="https://example.test/visible">https://example.test/visible</a></p>"""
+                """<p><a href="https://example.test/empty"></a></p><script>ignore()</script>""")
+        expected = ("Login\nLogin ID: candidate\nPassword: sample\nOpen portal (https://example.test/?a=1&b=2)\n"
+                    "https://example.test/visible\nhttps://example.test/empty")
+        subject = "認証コード: 012345"
+        payload = {"mimeType": "text/html", "body": {"data": base64.urlsafe_b64encode(html.encode()).decode()},
+                   "headers": [{"name": "From", "value": sender}, {"name": "Subject", "value": subject}]}
+        value = {"id": "a1", "payload": payload, "snippet": "パスワード: sample", "internalDate": "1789347600000"}
+
+        def get(resource, **params):
+            if resource == "profile":
+                return {"emailAddress": email, "historyId": "11"}
+            if resource == "messages":
+                return {"messages": [{"id": "a1"}]}
+            return value
+
+        reader = GmailReader(account_reference(email), api=Mock(spec=["get"], **{"get.side_effect": get}))
+        messages, done, errors = reader.read_ids(["a1"], {sender}, {}, {})
+        self.assertEqual({"a1"}, done)
+        self.assertEqual([], errors)
+        old_path, _ = reader.changes(sender_addresses=[sender])
+        for mail in messages + old_path:
+            self.assertEqual(expected, mail["text"])
+            self.assertEqual(subject, mail["subject"])
+            self.assertEqual("パスワード: sample", mail["snippet"])
+
+        plain = {"mimeType": "text/plain", "body": {"data": base64.urlsafe_b64encode(b"Plain body").decode()}}
+        value["payload"] = {"mimeType": "multipart/alternative", "headers": payload["headers"], "parts": [plain, payload]}
+        messages, _, _ = reader.read_ids(["a1"], {sender}, {}, {})
+        self.assertEqual("Plain body\nhttps://example.test/?a=1&b=2\nhttps://example.test/visible\nhttps://example.test/empty",
+                         messages[0]["text"])
 
     def test_android_program_rejects_unregistered_sender(self):
         payload = {
@@ -201,7 +279,6 @@ class MailCollectionTests(unittest.TestCase):
     def test_company_cache_reuses_shared_mail_without_cross_account_or_sender_leak(self):
         FakeReader.messages = [message("a1", "recruit-a@example.test")]
         MailCollector(self.store, reader_factory=FakeReader).collect()
-        from career_core.gmail_reader import account_reference
         # Use a real account reference for the Android import/cache path.
         with self.store.transaction() as db:
             self.mail.save_message(db, account_reference("jobs@example.test"), "company-a", FakeReader.messages[0])

@@ -5,6 +5,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from .collection_store import clean_excerpt, digest
+from .mail_store import preserve_mail_text
 from .coach_store import profile_key
 from .store import CareerError
 from .notice_policy import classify
@@ -129,8 +130,9 @@ class HomeView:
 
             def add(identity, category, title, target, *, due=None, changed=None, detail="", version_data=None, content=None):
                 flags = timing(due, current)
-                item = dict(id=identity, category=category, title=clean_excerpt(title, 300),
-                            detail=clean_excerpt(detail, 400), target=target, deadline=due,
+                display_text = preserve_mail_text if target["kind"] == "mail" else clean_excerpt
+                item = dict(id=identity, category=category, title=display_text(title, 300),
+                            detail=display_text(detail, 400), target=target, deadline=due,
                             urgent=bool(flags and flags[1]), overdue=bool(flags and flags[2]),
                             updated_at=changed or "", provider="career")
                 item["version"] = digest(category, title, target, due, detail, version_data)
@@ -304,8 +306,8 @@ class HomeView:
             item["version"] = digest(legacy_category, title, target, legacy_due, legacy_detail, digest(text))
 
         if db is not None and category == "action" and target["kind"] == "mail":
-            from .action_classification import ActionSource, cached_identity
-            source = ActionSource(item["id"], item["version"], target["company_id"], title + "\n" + text, due)
+            from .action_classification import ActionSource, cached_identity, mail_action_text
+            source = ActionSource(item["id"], item["version"], target["company_id"], mail_action_text(title, text), due)
             semantic = cached_identity(self.store, db, profile, source)
             if semantic:
                 item["action_identity"] = semantic

@@ -8,6 +8,19 @@ from .collection_store import clean_excerpt, digest
 from .store import CareerError, now
 
 
+MAX_MAIL_BODY = 100_000
+
+
+def preserve_mail_text(text, maximum):
+    return str(text or "").strip()[:maximum]
+
+
+def mail_evidence_fields(mail):
+    return {**mail, "from_text": clean_excerpt(mail["from_text"], 300),
+            "subject": clean_excerpt(mail["subject"], 300), "snippet": clean_excerpt(mail["snippet"], 500),
+            "body": clean_excerpt(mail["body"], 30_000)}
+
+
 def normalize_address(value):
     if not isinstance(value, str) or len(value) > 320:
         raise CareerError("invalid_mail_sender", "送信元メールアドレスを確認してください。")
@@ -45,6 +58,10 @@ class MailStore:
                     subject TEXT NOT NULL, snippet TEXT NOT NULL, body TEXT NOT NULL,
                     locator TEXT NOT NULL, received_at TEXT NOT NULL, gmail_unread INTEGER NOT NULL DEFAULT 0,
                     first_observed_at TEXT NOT NULL, observed_at TEXT NOT NULL,
+                    PRIMARY KEY(account_id,message_id));
+                CREATE TABLE IF NOT EXISTS career_mail_raw_state(
+                    account_id TEXT NOT NULL, message_id TEXT NOT NULL,
+                    raw_unredacted INTEGER NOT NULL DEFAULT 1,
                     PRIMARY KEY(account_id,message_id));
                 CREATE INDEX IF NOT EXISTS career_mail_company
                     ON career_mail_messages(company_id,received_at DESC);
@@ -180,19 +197,23 @@ class MailStore:
         return result
 
     def save_message(self, db, account_id, company_id, message):
-        body = clean_excerpt(message.get("text", ""), 30000)
-        snippet = clean_excerpt(message.get("snippet", ""), 500)
+        body = preserve_mail_text(message.get("text", ""), MAX_MAIL_BODY)
+        snippet = preserve_mail_text(message.get("snippet", ""), 500)
         sender = normalize_address(message["sender_address"])
         timestamp = now()
         old_link = db.execute("SELECT 1 FROM career_mail_company_messages WHERE account_id=? AND message_id=? AND company_id=?",
                               (account_id, message["id"], company_id)).fetchone()
         old = db.execute("SELECT first_observed_at,company_id FROM career_mail_messages WHERE account_id=? AND message_id=?",
                          (account_id, message["id"])).fetchone()
-        db.execute("INSERT OR REPLACE INTO career_mail_messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        db.execute("""INSERT OR REPLACE INTO career_mail_messages(
+            account_id,message_id,thread_id,company_id,sender_address,from_text,subject,snippet,body,
+            locator,received_at,gmail_unread,first_observed_at,observed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                    (account_id, message["id"], message.get("thread_id") or message["id"], old["company_id"] if old else company_id, sender,
-                    clean_excerpt(message.get("from", sender), 300), clean_excerpt(message.get("subject", ""), 300),
+                    preserve_mail_text(message.get("from", sender), 300), preserve_mail_text(message.get("subject", ""), 300),
                     snippet, body, message["locator"], message["received_at"], int(message.get("gmail_unread", False)),
                     old["first_observed_at"] if old else timestamp, timestamp))
+        db.execute("INSERT OR REPLACE INTO career_mail_raw_state(account_id,message_id,raw_unredacted) VALUES(?,?,1)",
+                   (account_id, message["id"]))
         db.execute("INSERT OR IGNORE INTO career_mail_company_messages VALUES(?,?,?)",
                    (account_id, message["id"], company_id))
         db.execute("INSERT OR IGNORE INTO career_mail_sequence(account_id,message_id,company_id) VALUES(?,?,?)",
@@ -217,12 +238,33 @@ class MailStore:
 
     def cached(self, account_id, ids):
         with self.store.connect() as db:
-            rows = [db.execute("SELECT * FROM career_mail_messages WHERE account_id=? AND message_id=?",
-                               (account_id, identity)).fetchone() for identity in ids]
+            rows = [db.execute("""SELECT mail.* FROM career_mail_messages AS mail
+                JOIN career_mail_raw_state AS raw USING(account_id,message_id)
+                WHERE mail.account_id=? AND mail.message_id=? AND raw.raw_unredacted=1""",
+                (account_id, identity)).fetchone() for identity in ids]
         return {row["message_id"]: {"id": row["message_id"], "thread_id": row["thread_id"],
             "sender_address": row["sender_address"], "from": row["from_text"], "subject": row["subject"],
             "snippet": row["snippet"], "text": row["body"], "locator": row["locator"],
             "received_at": row["received_at"], "gmail_unread": bool(row["gmail_unread"])} for row in rows if row}
+
+    def pending_raw_refresh_ids(self, account_id, senders, limit=40):
+        if not senders:
+            return []
+        placeholders = ",".join("?" for _ in senders)
+        with self.store.connect() as db:
+            return [row[0] for row in db.execute(
+                """SELECT mail.message_id FROM career_mail_messages AS mail
+                LEFT JOIN career_mail_raw_state AS raw USING(account_id,message_id)
+                WHERE mail.account_id=? AND raw.message_id IS NULL
+                AND mail.sender_address IN (""" + placeholders + """)
+                ORDER BY mail.received_at DESC,mail.message_id DESC LIMIT ?""",
+                (account_id, *senders, limit))]
+
+    def finish_unavailable_raw_refreshes(self, db, account_id, ids):
+        # Keep the saved body readable after Gmail reports a deleted or excluded message.
+        # A later normal Gmail scan can still retrieve it because it is not a cache hit.
+        db.executemany("INSERT OR IGNORE INTO career_mail_raw_state(account_id,message_id,raw_unredacted) VALUES(?,?,0)",
+                       ((account_id, identity) for identity in ids))
 
     def request_sync(self):
         with self.store.transaction() as db:
@@ -277,7 +319,7 @@ class MailStore:
             last = rows[limit - 1]
             next_cursor = base64.urlsafe_b64encode(json.dumps(
                 [company_id, upper, last['received_at'], last['account_id'], last['message_id']]).encode()).decode()
-        return {"messages": [dict(row, gmail_unread=bool(row["gmail_unread"])) for row in rows[:limit]],
+        return {"messages": [mail_evidence_fields(dict(row, gmail_unread=bool(row["gmail_unread"]))) for row in rows[:limit]],
                 "next_cursor": next_cursor, "snapshot_upper": upper}
 
     def message_page(self, company_id, cursor=""):

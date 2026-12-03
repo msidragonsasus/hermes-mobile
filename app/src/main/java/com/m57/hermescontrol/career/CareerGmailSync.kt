@@ -85,10 +85,13 @@ internal class CareerGmailSync(
                                 if (error.status == 404) null else throw error
                             }
                         }
-                    if (messages.isNotEmpty()) {
+                    // JSON can use six bytes per UTF-16 code unit. Keep imports under the
+                    // server's 4 MiB request cap, including space for the bounded headers.
+                    val uploadBatchSize = if (messages.sumOf { it.body.length } > 650_000) 6 else ids.size
+                    messages.chunked(uploadBatchSize).forEach { batch ->
                         repository.importClientMail(
                             authorization.accountEmail,
-                            messages,
+                            batch,
                             companyId,
                         )
                     }
