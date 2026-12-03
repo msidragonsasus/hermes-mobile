@@ -42,6 +42,10 @@ internal class CareerBrowserHost(
                 return false
             }
         return try {
+            child.openerUrl =
+                opener.url?.takeIf { CareerBrowserPolicy.parse(it) != null }
+                    ?: opener.lastPageUrl
+                    ?: opener.openerUrl
             child.joinSession()
             pages.add(child)
             addView(child, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))

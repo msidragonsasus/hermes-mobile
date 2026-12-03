@@ -94,6 +94,13 @@ private class BrowserFillTarget(
     val origin: String,
 )
 
+private class BrowserCaptureTarget(
+    val browser: CareerBrowserWebView,
+    val sequence: Long,
+    val documentUrl: String,
+    val sourceUrl: String,
+)
+
 /** Navigation holds only entity IDs; neither URLs nor secrets are serialized. */
 @Composable
 fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
@@ -144,7 +151,7 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                 context = context,
                 launch = { pickerLauncher.launch(it) },
                 isOwnerCurrent = { owner, sequence ->
-                    owner === view && !owner.isDisposed &&
+                    owner === (browserHost?.activeBrowser ?: view) && !owner.isDisposed &&
                         owner.documentSequence == sequence && scopeCurrent()
                 },
                 initiallyAwaitingResult = pickerPending,
@@ -281,7 +288,7 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
 
     fun back() {
         if (closing) return
-        val browser = view
+        val browser = browserHost?.activeBrowser ?: view
         if (browser != null && !browser.isDisposed && browser.canGoBack()) {
             browser.goBack()
         } else if (browser != null && browserHost?.closeTab(browser) == true) {
@@ -292,8 +299,15 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
     }
     BackHandler { back() }
 
+    fun activeBrowser(): CareerBrowserWebView? {
+        // Subscribe callers in composition to both tab switches and document readiness transitions.
+        if (pageRevision < 0) return null
+        val selected = view
+        return browserHost?.activeBrowser ?: selected
+    }
+
     fun target(): BrowserFillTarget? {
-        val browser = view?.takeIf { !it.isDisposed && it.pageReady } ?: return null
+        val browser = activeBrowser()?.takeIf { !it.isDisposed && it.pageReady } ?: return null
         val url = browser.url ?: return null
         val origin = careerBrowserDisplayOrigin(url) ?: return null
         if (!foreground || closing || !scopeCurrent()) return null
@@ -301,9 +315,23 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
     }
 
     fun isCurrent(target: BrowserFillTarget): Boolean =
-        foreground && !closing && scopeCurrent() && view === target.browser &&
+        foreground && !closing && scopeCurrent() && activeBrowser() === target.browser &&
             !target.browser.isDisposed && target.browser.pageReady &&
             target.browser.documentSequence == target.sequence && target.browser.url == target.url
+
+    fun captureTarget(): BrowserCaptureTarget? {
+        val browser = activeBrowser()?.takeIf { it.isCapturablePageReady } ?: return null
+        val documentUrl = browser.url ?: return null
+        val sourceUrl = browser.captureSourceUrl() ?: return null
+        if (careerCompanyDataSourceUrl(sourceUrl, excerpt = true) == null) return null
+        if (!foreground || closing || !scopeCurrent()) return null
+        return BrowserCaptureTarget(browser, browser.documentSequence, documentUrl, sourceUrl)
+    }
+
+    fun isCurrentCapture(target: BrowserCaptureTarget): Boolean =
+        foreground && !closing && scopeCurrent() && activeBrowser() === target.browser &&
+            !target.browser.isDisposed && target.browser.isCapturablePageReady &&
+            target.browser.documentSequence == target.sequence && target.browser.url == target.documentUrl
 
     suspend fun fill(
         target: BrowserFillTarget,
@@ -366,14 +394,17 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
 
     fun capturePage(sendToChat: Boolean = false) {
         if (!validateScope()) return
-        val document = target()
+        val document = captureTarget()
         if (document == null) {
             status = "ページの読み込みが完了してからお試しください。"
             return
         }
         launchAction("このページの本文を取得できませんでした。") {
-            val draft = document.browser.captureCompanyPage { isCurrent(document) }
-            if (!isCurrent(document)) {
+            val draft =
+                document.browser.captureCompanyPage(sourceUrlOverride = document.sourceUrl) {
+                    isCurrentCapture(document)
+                }
+            if (!isCurrentCapture(document)) {
                 if (scopeCurrent() && !closing) status = "表示中のページが変わりました。もう一度お試しください。"
             } else if (draft == null) {
                 status = "このページの本文を取得できませんでした。"
@@ -457,6 +488,8 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
 
     val policy = remember(openedUrl, restoreUrl) { CareerBrowserPolicy.create(restoreUrl ?: openedUrl) }
     val canUsePage = target() != null && action == null
+    val canCapturePage = captureTarget() != null && action == null
+    val currentBrowser = activeBrowser()
     val toolbarHeight = maxOf(56f, 36f * LocalDensity.current.fontScale + 8f).dp
     HermesScaffold(
         title = { CareerBrowserTitle(detail?.company?.title ?: key.companyName, activeOrigin) },
@@ -483,7 +516,7 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
                         text = { Text("データ置き場に保存") },
-                        enabled = canUsePage,
+                        enabled = canCapturePage,
                         onClick = {
                             menu = false
                             capturePage()
@@ -492,27 +525,31 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                     DropdownMenuItem(
                         text = { Text("再読み込み") },
                         leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
-                        enabled = view != null && foreground && !scopeInvalid,
+                        enabled = currentBrowser != null && foreground && !scopeInvalid,
                         onClick = {
                             menu = false
-                            if (validateScope()) view?.reloadCurrentPage()
+                            if (validateScope()) activeBrowser()?.reloadCurrentPage()
                         },
                     )
-                    DropdownMenuItem(text = { Text("進む") }, enabled = view?.canGoForward() == true, onClick = {
-                        menu = false
-                        if (validateScope()) view?.goForward()
-                    })
                     DropdownMenuItem(
-                        text = { Text("このタブを閉じる") },
-                        enabled = view != null && view !== browserHost?.browser,
+                        text = { Text("進む") },
+                        enabled = currentBrowser?.canGoForward() == true,
                         onClick = {
                             menu = false
-                            view?.let { browserHost?.closeTab(it) }
+                            if (validateScope()) activeBrowser()?.goForward()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("このタブを閉じる") },
+                        enabled = currentBrowser != null && currentBrowser !== browserHost?.browser,
+                        onClick = {
+                            menu = false
+                            activeBrowser()?.let { browserHost?.closeTab(it) }
                         },
                     )
                     DropdownMenuItem(
                         text = { Text("エージェントに送る") },
-                        enabled = canUsePage,
+                        enabled = canCapturePage,
                         onClick = {
                             menu = false
                             capturePage(sendToChat = true)
@@ -547,7 +584,7 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
             if (tabLabels.size > 1) {
                 CareerBrowserTabStrip(
                     tabs = tabLabels,
-                    active = view,
+                    active = currentBrowser,
                     primary = browserHost?.browser,
                     onSelect = { browserHost?.select(it) },
                     onClose = { browserHost?.closeTab(it) },
@@ -590,23 +627,44 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                             factory = { context ->
                                 lateinit var host: CareerBrowserHost
 
-                                fun updateAddress(browser: CareerBrowserWebView?) {
-                                    activeOrigin = browser?.url?.let(::careerBrowserDisplayOrigin)
-                                    pageProgress = browser?.takeUnless { it.isDisposed }?.progress ?: 100
+                                var lastActiveUrl: String? = null
+                                var lastActiveReady = false
+
+                                fun refreshTabs() {
                                     tabLabels =
                                         host.tabs.map { tab ->
                                             tab to (
                                                 tab.title?.takeIf { it.isNotBlank() }?.take(24)
-                                                    ?: careerBrowserDisplayOrigin(tab.url).orEmpty().ifBlank { "新しいタブ" }
+                                                    ?: careerBrowserDisplayOrigin(tab.captureSourceUrl())
+                                                        .orEmpty()
+                                                        .ifBlank { "新しいタブ" }
                                             )
                                         }
+                                }
+
+                                fun updateAddress(browser: CareerBrowserWebView?) {
+                                    activeOrigin = browser?.captureSourceUrl()?.let(::careerBrowserDisplayOrigin)
+                                    pageProgress = browser?.takeUnless { it.isDisposed }?.progress ?: 100
+                                    refreshTabs()
+                                    val urlNow = browser?.takeUnless { it.isDisposed }?.url
+                                    val readyNow = browser?.isCapturablePageReady == true
+                                    if (urlNow != lastActiveUrl || readyNow != lastActiveReady) {
+                                        lastActiveUrl = urlNow
+                                        lastActiveReady = readyNow
+                                        pageRevision++
+                                    }
                                 }
                                 host =
                                     CareerBrowserHost(context) { selected ->
                                         if (view !== selected) {
                                             fileChooser.cancel()
                                             cancelAction()
+                                            lastActiveUrl = null
+                                            lastActiveReady = false
                                             pageRevision++
+                                            if (selected?.isCapturablePageReady == true && status == "読み込み中…") {
+                                                status = "ページを読み込みました。"
+                                            }
                                         }
                                         view = selected
                                         updateAddress(selected)
@@ -628,18 +686,22 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                                                 status = "送信済みのフォームは再送しません。"
                                             },
                                             onStateChanged = { browser ->
-                                                if (host.activeBrowser === browser) updateAddress(browser)
+                                                if (host.activeBrowser === browser) {
+                                                    updateAddress(browser)
+                                                } else {
+                                                    refreshTabs()
+                                                }
                                             },
                                             onDocumentChanged = { browser ->
                                                 fileChooser.cancel(browser)
-                                                if (view === browser) {
+                                                if (host.activeBrowser === browser) {
                                                     cancelAction()
                                                     pageRevision++
                                                     status = "読み込み中…"
                                                 }
                                             },
                                             onChooseFile = { browser, callback, params ->
-                                                if (view === browser && foreground && validateScope()) {
+                                                if (host.activeBrowser === browser && foreground && validateScope()) {
                                                     fileChooser.show(
                                                         browser,
                                                         browser.documentSequence,
@@ -668,9 +730,13 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                                                 }
                                             },
                                             onFinished = { browser, _ ->
-                                                if (view === browser) {
-                                                    status = if (browser.pageReady) "ページを読み込みました。" else ""
+                                                if (host.activeBrowser === browser) {
+                                                    status =
+                                                        if (browser.isCapturablePageReady) "ページを読み込みました。" else ""
+                                                    updateAddress(browser)
                                                     pageRevision++
+                                                } else {
+                                                    refreshTabs()
                                                 }
                                             },
                                         )

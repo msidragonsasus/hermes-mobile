@@ -272,6 +272,61 @@ class CareerBrowserRenderingTest {
     }
 
     @Test
+    fun captureIncludesSameOriginIframeContentAndStillFiltersSecrets() {
+        MockWebServer().use { server ->
+            val address = server.url("/popup").toString()
+            val finished = AtomicInteger()
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        when (request.path) {
+                            "/popup" -> {
+                                html(
+                                    """<title>Popup Notice</title>""" +
+                                        """<body><iframe src="/inner" style="width:100%;height:400px"></iframe></body>""",
+                                )
+                            }
+
+                            "/inner" -> {
+                                html(
+                                    """
+                                    <body>
+                                      <h2>Interview Guide</h2>
+                                      <p>Bring student ID.</p>
+                                      <form><p>secret-form</p><input type="password" value="pw"></form>
+                                      <a href="/next?token=secret">Schedule</a>
+                                    </body>
+                                    """.trimIndent(),
+                                )
+                            }
+
+                            else -> {
+                                MockResponse().setResponseCode(404)
+                            }
+                        }
+                }
+            val browser = launchBrowser(address, finished, AtomicInteger())
+            try {
+                waitUntil(15_000) { finished.get() == 1 }
+                val draft =
+                    checkNotNull(
+                        careerCapturedPage(
+                            evaluate(browser, CAPTURE_PAGE),
+                            "https://portal.test/popup?token=secret",
+                        ),
+                    )
+                assertEquals("Popup Notice", draft.title)
+                assertTrue(draft.body.contains("## Interview Guide"))
+                assertTrue(draft.body.contains("Bring student ID."))
+                assertFalse(draft.body.contains("secret-form"))
+                assertFalse(draft.body.contains("token="))
+            } finally {
+                onMain { browser.dispose() }
+            }
+        }
+    }
+
+    @Test
     fun formResubmissionIsCancelled() {
         val dontResend = AtomicInteger()
         val resend = AtomicInteger()

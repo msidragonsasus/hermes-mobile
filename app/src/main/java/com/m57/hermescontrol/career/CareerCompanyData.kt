@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import retrofit2.HttpException
 import java.net.URI
 import java.util.UUID
@@ -115,10 +116,30 @@ internal fun careerCompanyDataSourceUrl(
     runCatching {
         val value = input.trim()
         require(value.length <= 2048)
-        val uri = URI(value)
-        require(uri.scheme.equals("https", true) || (!excerpt && uri.scheme.equals("http", true)))
-        require(!uri.host.isNullOrBlank() && uri.rawUserInfo == null && uri.port <= 65535)
-        if (excerpt) value.substringBefore('#').substringBefore('?') else value
+        if (excerpt) {
+            val parsed = value.toHttpUrlOrNull() ?: return null
+            require(
+                parsed.isHttps &&
+                    parsed.host.isNotBlank() &&
+                    parsed.username.isEmpty() &&
+                    parsed.password.isEmpty(),
+            )
+            require(parsed.port in 1..65535)
+            val stripped = value.substringBefore('#').substringBefore('?')
+            val strippedUri = URI(stripped)
+            require(
+                strippedUri.scheme.equals("https", true) &&
+                    !strippedUri.host.isNullOrBlank() &&
+                    strippedUri.rawUserInfo == null &&
+                    strippedUri.port <= 65535,
+            )
+            stripped
+        } else {
+            val uri = URI(value)
+            require(uri.scheme.equals("https", true) || uri.scheme.equals("http", true))
+            require(!uri.host.isNullOrBlank() && uri.rawUserInfo == null && uri.port <= 65535)
+            value
+        }
     }.getOrNull()
 
 internal class CareerCompanyDataRepository(

@@ -65,6 +65,12 @@ class CareerCompanyDataTest {
         assertNull(careerCapturedPage("null", url))
         assertNull(careerCapturedPage("{".repeat(150_001), url))
         assertNull(careerCapturedPage("""{"body":"資料"}""", "file:///secret"))
+        assertEquals(
+            "https://portal.test/notices/detail",
+            careerCompanyDataSourceUrl("https://portal.test/notices/detail?q=説明会[東京]&id=1#sec", excerpt = true),
+        )
+        assertNull(careerCompanyDataSourceUrl("https://user:pass@portal.test/notices?q=1", excerpt = true))
+        assertNull(careerCompanyDataSourceUrl("http://portal.test/notices?q=1", excerpt = true))
     }
 
     @Test

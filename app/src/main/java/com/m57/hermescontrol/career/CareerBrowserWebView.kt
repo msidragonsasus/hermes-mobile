@@ -91,9 +91,52 @@ internal class CareerBrowserWebView(
     private var started = false
     internal var lastPageUrl: String? = null
         private set
-    private var pageFailed = false
+    internal var openerUrl: String? = null
+    internal var pageFailed = false
+        private set
     internal var pageReady = false
         private set
+    private var finishedSequence: Long = -1L
+    private var awaitingLoadStart = false
+
+    internal val isCapturableBlankPopup: Boolean
+        get() =
+            !disposed && !pageFailed && sessionChild &&
+                (url == "about:blank" || url == "about:srcdoc") &&
+                openerUrl?.let { policy.allowsNavigation(it) } == true
+
+    internal val isCapturablePageReady: Boolean
+        get() =
+            !disposed && !pageFailed &&
+                (
+                    (pageReady && policy.allowsNavigation(url)) ||
+                        (!awaitingLoadStart && progress >= 100 && policy.allowsNavigation(url)) ||
+                        isCapturableBlankPopup
+                )
+
+    internal fun captureSourceUrl(): String? =
+        url?.takeIf { policy.allowsNavigation(it) }
+            ?: openerUrl?.takeIf { isCapturableBlankPopup && policy.allowsNavigation(it) }
+
+    private fun markFinishedOnce(activeUrl: String?) {
+        if (finishedSequence == documentSequence) return
+        finishedSequence = documentSequence
+        onFinished(this@CareerBrowserWebView, activeUrl)
+    }
+
+    private fun promoteLoadedIfReady(candidateUrl: String? = null) {
+        if (disposed || awaitingLoadStart || pageFailed) return
+        val activeUrl =
+            url?.takeIf { policy.allowsNavigation(it) }
+                ?: candidateUrl?.takeIf { policy.allowsNavigation(it) }
+        if (activeUrl != null && progress >= 100) {
+            lastPageUrl = activeUrl
+            openerUrl = null
+            if (!pageReady) pageReady = true
+            onStateChanged(this@CareerBrowserWebView)
+            markFinishedOnce(activeUrl)
+        }
+    }
 
     init {
         WebView.setWebContentsDebuggingEnabled(false)
@@ -142,7 +185,9 @@ internal class CareerBrowserWebView(
                     view: WebView,
                     newProgress: Int,
                 ) {
-                    if (!disposed) onStateChanged(this@CareerBrowserWebView)
+                    if (disposed) return
+                    onStateChanged(this@CareerBrowserWebView)
+                    if (newProgress >= 100) promoteLoadedIfReady()
                 }
 
                 override fun onReceivedTitle(
@@ -200,13 +245,17 @@ internal class CareerBrowserWebView(
                     favicon: Bitmap?,
                 ) {
                     if (disposed) return
+                    awaitingLoadStart = false
                     pageReady = false
                     pageFailed = false
                     documentSequence++
                     onDocumentChanged(this@CareerBrowserWebView)
                     onStarted()
                     onStateChanged(this@CareerBrowserWebView)
-                    if (policy.allowsNavigation(url)) lastPageUrl = url
+                    if (policy.allowsNavigation(url)) {
+                        lastPageUrl = url
+                        openerUrl = null
+                    }
                     if (!CareerBrowserPolicy.allowsPage(url)) {
                         stopLoading()
                         onBlocked()
@@ -217,11 +266,28 @@ internal class CareerBrowserWebView(
                     view: WebView,
                     url: String?,
                 ) {
-                    if (disposed || url != view.url || !policy.allowsNavigation(url)) return
+                    if (disposed) return
+                    val currentUrl = view.url
+                    if (isCapturableBlankPopup && (url == null || url == "about:blank" || url == "about:srcdoc")) {
+                        onStateChanged(this@CareerBrowserWebView)
+                        markFinishedOnce(currentUrl)
+                        return
+                    }
+                    val activeUrl =
+                        url?.takeIf { it == currentUrl && policy.allowsNavigation(it) }
+                            ?: currentUrl?.takeIf {
+                                val sameDocument =
+                                    url == null || url.substringBefore('#') == it.substringBefore('#')
+                                policy.allowsNavigation(it) && (sameDocument || progress >= 100)
+                            }
+                            ?: return
                     // No main-frame interception or HTTP status handler: Chromium renders the response.
+                    awaitingLoadStart = false
+                    lastPageUrl = activeUrl
+                    openerUrl = null
                     pageReady = !pageFailed
                     onStateChanged(this@CareerBrowserWebView)
-                    onFinished(this@CareerBrowserWebView, url)
+                    markFinishedOnce(activeUrl)
                 }
 
                 override fun doUpdateVisitedHistory(
@@ -230,8 +296,12 @@ internal class CareerBrowserWebView(
                     isReload: Boolean,
                 ) {
                     if (!disposed) {
-                        if (policy.allowsNavigation(url)) lastPageUrl = url
+                        if (policy.allowsNavigation(url)) {
+                            lastPageUrl = url
+                            openerUrl = null
+                        }
                         onStateChanged(this@CareerBrowserWebView)
+                        promoteLoadedIfReady(url)
                     }
                 }
 
@@ -262,7 +332,12 @@ internal class CareerBrowserWebView(
                     request: WebResourceRequest,
                     error: WebResourceError,
                 ) {
-                    if (!disposed && request.isForMainFrame) pageFailed = true
+                    if (disposed || !request.isForMainFrame) return
+                    if (error.errorCode == ERROR_UNKNOWN) return
+                    val currentUrl = view.url
+                    if (currentUrl == null || request.url?.toString() == currentUrl) {
+                        pageFailed = true
+                    }
                 }
 
                 override fun onReceivedHttpAuthRequest(
@@ -331,7 +406,9 @@ internal class CareerBrowserWebView(
 
     fun reloadCurrentPage() {
         if (disposed || (!leased && !sessionChild)) return
+        awaitingLoadStart = true
         pageReady = false
+        finishedSequence = -1L
         reload()
     }
 
