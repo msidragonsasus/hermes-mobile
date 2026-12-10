@@ -234,9 +234,12 @@ class SystemViewModel(
      */
     private fun onActionFinished(status: ActionStatusResponse?) {
         if (status?.name == "hermes-update") {
+            val actionId = actionProgress.state.value.actionId
             viewModelScope.launch {
-                val receipt = fetchUpdateReceiptLines()
-                if (receipt.isNotEmpty()) actionProgress.pushTrailingLines(receipt)
+                val receipt = fetchUpdateReceiptLines(actionId)
+                if (receipt.isNotEmpty() && actionProgress.state.value.actionId == actionId) {
+                    actionProgress.pushTrailingLines(receipt)
+                }
             }
         }
         loadAll()
@@ -247,12 +250,13 @@ class SystemViewModel(
      * for the popup. Returns an empty list when the endpoint is unavailable
      * (old backend, no receipt yet, or any error) so the caller appends nothing.
      */
-    private suspend fun fetchUpdateReceiptLines(): List<String> {
+    private suspend fun fetchUpdateReceiptLines(actionId: String?): List<String> {
         val result =
             withContext(Dispatchers.IO) {
                 safeApiCall { ApiClient.hermesApi.getUpdateReceipt() }
             }
         val data = (result as? NetworkResult.Success)?.data ?: return emptyList()
+        if (actionId != null && data.summary?.actionId != actionId) return emptyList()
         return formatUpdateReceiptLines(data)
     }
 
@@ -330,14 +334,7 @@ class SystemViewModel(
                 }
             when (result) {
                 is NetworkResult.Success -> {
-                    val name = result.data.name
-                    if (name != null) {
-                        actionProgress.markStarted(name)
-                    } else {
-                        actionProgress.fail(
-                            "Update started but the backend did not report an action name",
-                        )
-                    }
+                    actionProgress.markUpdateStarted(result.data)
                 }
 
                 is NetworkResult.Failure -> {

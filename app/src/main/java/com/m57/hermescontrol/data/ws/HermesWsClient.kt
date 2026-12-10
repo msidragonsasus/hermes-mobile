@@ -69,6 +69,7 @@ enum class ConnectionStatus {
  */
 object HermesWsClient {
     private const val TAG = "HermesWsClient"
+    private const val CLIENT_HELLO = "client.hello"
     private const val DISPLAY_RPC_PREFIX = "mobile-display-"
 
     // ── Backoff settings ─────────────────────────────────────────────────
@@ -145,10 +146,170 @@ object HermesWsClient {
 
     @Volatile
     private var replayEpoch: String? = null
+    private var replayRoute: ConnectionScope? = null
+
+    // Session authority negotiation and turn generations belong to one authenticated socket.
+    private var authorityScope: ConnectionScope? = null
+    private var foldedHandshakeScope: ConnectionScope? = null
+    private val executionGenerations = mutableMapOf<String, Long>()
+    private val sessionRevisions = mutableMapOf<String, Long>()
+    private val modelConfirmations = mutableMapOf<String, Pair<String, String>>()
+    private val pendingModelMutations = LinkedHashMap<String, Pair<String, String>>()
+
+    internal fun supportsQueueHold(scope: ConnectionScope): Boolean =
+        synchronized(outboundLock) { foldedHandshakeScope == scope && matchesCurrentScope(scope) }
+
+    private fun noteExecutionGeneration(
+        scope: ConnectionScope,
+        values: Map<*, *>?,
+    ) {
+        if (values == null || scope != authorityScope || !matchesCurrentScope(scope)) return
+        val runtimeId =
+            (values["ref"] as? Map<*, *>)?.get("session_id") as? String
+                ?: values["session_id"] as? String ?: return
+        (values["execution_generation"] as? Number)?.toLong()?.takeIf { it >= 0 }?.let {
+            executionGenerations.merge(runtimeId, it, ::maxOf)
+        }
+        (values["revision"] as? Number)?.toLong()?.takeIf { it >= 0 }?.let {
+            sessionRevisions.merge(runtimeId, it, ::maxOf)
+        }
+    }
+
+    private fun authorityParams(
+        method: String,
+        params: MutableMap<String, Any?>,
+    ) {
+        when (method) {
+            WsMethods.SESSION_CREATE -> {
+                if (params["source"] == WsMethods.CLIENT_SESSION_SOURCE) params["source"] = "gui"
+            }
+
+            WsMethods.PROMPT_SUBMIT -> {
+                if ("submission_id" !in params && "input_id" !in params) {
+                    params["submission_id"] = UUID.randomUUID().toString()
+                }
+            }
+
+            WsMethods.SESSION_INTERRUPT, WsMethods.SESSION_REDIRECT, WsMethods.SESSION_STEER -> {
+                val sid = params["session_id"] as? String
+                if ("execution_generation" !in params && sid != null) {
+                    executionGenerations[sid]?.let { params["execution_generation"] = it }
+                }
+            }
+
+            else -> {}
+        }
+    }
+
+    internal fun resumeHeldQueue(
+        scope: ConnectionScope,
+        runtimeId: String,
+    ): CompletableDeferred<Any?> =
+        synchronized(outboundLock) {
+            if (!supportsQueueHold(scope) || runtimeId.isBlank()) {
+                return@synchronized CompletableDeferred<Any?>().apply {
+                    completeExceptionally(HermesRpcException("Queue resume unavailable"))
+                }
+            }
+            requestFixedScope(scope, "prompt.resume_queue", mapOf("session_id" to runtimeId), 5_000L)
+        }
+
+    private fun mutationParams(
+        runtimeId: String,
+        operation: String,
+        payload: Map<String, Any>,
+    ): Map<String, Any>? {
+        val revision = sessionRevisions[runtimeId] ?: return null
+        val generation = executionGenerations[runtimeId] ?: return null
+        return mapOf(
+            "session_id" to runtimeId,
+            "request_id" to UUID.randomUUID().toString(),
+            "expected_revision" to revision,
+            "expected_generation" to generation,
+            "operation" to operation,
+            "payload" to payload,
+        )
+    }
+
+    private fun canonicalModelMutation(
+        params: Map<String, Any?>,
+        id: String,
+    ): Map<String, Any>? {
+        val sid = params["session_id"] as? String ?: return null
+        val spec = params["value"] as? String ?: return null
+        val parts = spec.trim().split(Regex("\\s+")).filterNot { it == "--session" }
+        val model = parts.firstOrNull()?.takeIf { it.isNotBlank() && !it.startsWith("--") } ?: return null
+        val provider =
+            when {
+                parts.size == 1 -> null
+                parts.size == 3 && parts[1] == "--provider" -> parts[2]
+                else -> return null
+            }
+        val confirm =
+            if (params["confirm_expensive_model"] == true) {
+                modelConfirmations[sid]?.takeIf { it.first == spec }?.second ?: return null
+            } else {
+                null
+            }
+        val payload =
+            buildMap {
+                put("model", model)
+                provider?.let { put("provider", it) }
+                confirm?.let { put("confirm", it) }
+            }
+        val mutation = mutationParams(sid, "model", payload) ?: return null
+        modelConfirmations.remove(sid)
+        if (pendingModelMutations.size >= 64) pendingModelMutations.remove(pendingModelMutations.keys.first())
+        pendingModelMutations[id] = sid to spec
+        return mutation
+    }
+
+    private fun acceptAuthorityResponse(
+        scope: ConnectionScope,
+        rpc: JsonRpcResponse,
+    ): JsonRpcResponse =
+        synchronized(outboundLock) {
+            if (scope != authorityScope || !matchesCurrentScope(scope)) return@synchronized rpc
+            val modelMutation = pendingModelMutations.remove(rpc.id)
+            val body = rpc.result.asRpcMap()
+            if (body == null) {
+                if (modelMutation != null && rpc.error?.message in setOf("revision_conflict", "stale_generation")) {
+                    val fences =
+                        rpc.error
+                            ?.data
+                            .asRpcMap()
+                            .orEmpty()
+                    noteExecutionGeneration(scope, fences + ("session_id" to modelMutation.first))
+                }
+                return@synchronized rpc
+            }
+            noteExecutionGeneration(scope, body)
+            if (modelMutation == null) return@synchronized rpc
+            val (sid, spec) = modelMutation
+            val token = body["confirm"] as? String
+            if (body["confirm_required"] == true && !token.isNullOrBlank()) {
+                modelConfirmations[sid] = spec to token
+            }
+            // The existing model picker owns confirmation and waits for session.info after an apply.
+            // The token must stay in the transport and is never surfaced as a public RPC event.
+            val normalized =
+                body.filterKeys { it != "confirm" } + mapOf("key" to "model", "value" to body["model"])
+            rpc.copy(result = normalized.toJsonElement())
+        }
+
+    private fun authorityMethod(method: String): String =
+        if (method == WsMethods.SESSION_USAGE) "session.stats" else method
 
     @Volatile
     private var replayInFlight: Boolean = false
-    private val replayHold = ConcurrentHashMap<String, MutableList<Pair<Int?, WsEvent>>>()
+
+    private data class HeldReplayEvent(
+        val seq: Int,
+        val epoch: String?,
+        val event: WsEvent,
+    )
+
+    private val replayHold = ConcurrentHashMap<String, MutableList<HeldReplayEvent>>()
 
     @Volatile
     private var replayJob: Job? = null
@@ -318,6 +479,7 @@ object HermesWsClient {
         payload: Map<*, *>?,
         expectedRuntimeId: String? = payload?.get("session_id") as? String,
         startedAt: Long = observationOrdinal.get(),
+        complete: Boolean = true,
     ) {
         fun validId(value: String?): Boolean =
             !value.isNullOrBlank() && value.length <= 512 && value.none(Char::isISOControl)
@@ -359,7 +521,7 @@ object HermesWsClient {
                 ),
             )
         }
-        emitScoped(scope, WsEvent.OpenRequestsSnapshot(expectedRuntimeId, startedAt, requests, ids))
+        if (complete) emitScoped(scope, WsEvent.OpenRequestsSnapshot(expectedRuntimeId, startedAt, requests, ids))
         // Existing Chat and notification consumers use the same scoped request events.
         requests.forEach { restored ->
             if (restored is WsEvent.VaultRequest || restored is WsEvent.ApprovalRequest ||
@@ -467,21 +629,6 @@ object HermesWsClient {
             events
                 .filterIsInstance<WsEvent.ChangeEvent>()
                 .collect { ChangeEventHub.emit(it) }
-        }
-        // Track gateway replay_epoch across gateway.ready events (issue #1016)
-        wsScope.launch {
-            events.collect { event ->
-                if (event is WsEvent.GatewayReady) {
-                    val epoch = event.data?.get("replay_epoch") as? String
-                    if (!epoch.isNullOrEmpty()) {
-                        if (replayEpoch != null && replayEpoch != epoch) {
-                            lastSeenSeq.clear()
-                            sessionReplayEpochs.clear()
-                        }
-                        replayEpoch = epoch
-                    }
-                }
-            }
         }
     }
 
@@ -781,6 +928,16 @@ object HermesWsClient {
             outboundDrainJob?.cancel()
             outboundDrainJob = null
             stopHealthTracking()
+            replayJob?.cancel()
+            replayJob = null
+            replayHold.clear()
+            replayInFlight = false
+            authorityScope = null
+            foldedHandshakeScope = null
+            executionGenerations.clear()
+            sessionRevisions.clear()
+            modelConfirmations.clear()
+            pendingModelMutations.clear()
             val socket = webSocket
             if (connected.get()) {
                 socket?.close(1000, "Client closed")
@@ -799,6 +956,7 @@ object HermesWsClient {
                 sessionReplayEpochs.clear()
                 replayHold.clear()
                 replayEpoch = null
+                replayRoute = null
                 replayJob?.cancel()
                 replayJob = null
                 replayInFlight = false
@@ -1016,14 +1174,25 @@ object HermesWsClient {
         scope: ConnectionScope,
         runtimeSessionId: String,
         title: String,
-        timeoutMs: Long,
+        timeoutMs: Long = 5_000L,
     ): CompletableDeferred<Any?> =
-        requestFixedScope(
-            scope,
-            WsMethods.SESSION_TITLE,
-            mapOf("session_id" to runtimeSessionId, "title" to title),
-            timeoutMs,
-        )
+        synchronized(outboundLock) {
+            if (authorityScope != scope) {
+                return@synchronized requestFixedScope(
+                    scope,
+                    WsMethods.SESSION_TITLE,
+                    mapOf("session_id" to runtimeSessionId, "title" to title),
+                    timeoutMs,
+                )
+            }
+            val mutation = mutationParams(runtimeSessionId, "rename", mapOf("title" to title))
+            if (mutation == null) {
+                return@synchronized CompletableDeferred<Any?>().apply {
+                    completeExceptionally(HermesRpcException("Session revision unavailable"))
+                }
+            }
+            requestFixedScope(scope, "session.mutate", mutation, timeoutMs)
+        }
 
     /** Read-only live turn roster (`session.active_list`) on the fixed scope; never resumes or queues. */
     fun readActiveSessions(
@@ -1085,7 +1254,7 @@ object HermesWsClient {
     ): CompletableDeferred<Any?> =
         synchronized(outboundLock) {
             val result = CompletableDeferred<Any?>()
-            if (!matchesCurrentScope(scope) || !connected.get() ||
+            if (!matchesCurrentScope(scope) || (!connected.get() && method != CLIENT_HELLO) ||
                 (displayConnection != null && displayEndpoint(displayConnection) == null)
             ) {
                 result.completeExceptionally(HermesRpcException("Connection scope unavailable"))
@@ -1094,8 +1263,9 @@ object HermesWsClient {
             val sequence = requestId.incrementAndGet()
             val id = if (displayConnection == null) sequence.toString() else "$DISPLAY_RPC_PREFIX$sequence"
             val fixedParams =
-                params.toMutableMap().apply {
-                    if (displayConnection == null) {
+                params.mapValues { it.value as Any? }.toMutableMap().apply {
+                    if (authorityScope == scope) authorityParams(method, this)
+                    if (displayConnection == null && method != CLIENT_HELLO) {
                         remove("profile")
                         scope.serverProfileId?.let { put("profile", it) }
                     }
@@ -1103,7 +1273,7 @@ object HermesWsClient {
             val request =
                 JsonRpcRequest(
                     id = id,
-                    method = method,
+                    method = if (authorityScope == scope) authorityMethod(method) else method,
                     params = fixedParams.mapValues { it.value.toJsonElement() },
                 )
             val json = OkHttpProvider.json.encodeToString(request)
@@ -1291,7 +1461,7 @@ object HermesWsClient {
             }
             val text = params["text"] as? String
             val expectation =
-                if (method == WsMethods.PROMPT_SUBMIT && !savedTarget.isNullOrBlank() &&
+                if (method == WsMethods.PROMPT_SUBMIT && authorityScope != scope && !savedTarget.isNullOrBlank() &&
                     capability != null && capability.peer.isNotEmpty() &&
                     params["queued"] != true && !text.isNullOrBlank() && !text.trimStart().startsWith("/") &&
                     !text.contains("@image:") && !text.contains("@file:") && !text.contains("MEDIA:")
@@ -1308,6 +1478,7 @@ object HermesWsClient {
                 }
             val fixedParams =
                 params.toMutableMap().apply {
+                    if (authorityScope == scope) authorityParams(method, this)
                     // Never pass an unnegotiated or caller-selected tag through this boundary.
                     remove("terminal_acceptance")
                     expectation?.let {
@@ -1440,25 +1611,54 @@ object HermesWsClient {
         onSent: ((String) -> Unit)? = null,
     ): String {
         val id = requestId.incrementAndGet().toString()
-        val decoratedParams = WsProfileParams.decorate(method, params)
-        val request =
-            JsonRpcRequest(
-                id = id,
-                method = method,
-                params = decoratedParams.mapValues { it.value.toJsonElement() },
-            )
-        val json = OkHttpProvider.json.encodeToString(request)
-        // PR02 / R03: diagnostics must never receive wire payloads or Throwable details.
-        if (BuildConfig.DEBUG) Log.d(TAG, "WS send chars=${json.length}")
         var reconnect = false
         synchronized(outboundLock) {
+            val scope = _connectionScope.value
+            val canonical = scope != null && scope == authorityScope && matchesCurrentScope(scope)
+            val decoratedParams = WsProfileParams.decorate(method, params)
+            val wireParams = decoratedParams.mapValues { it.value as Any? }.toMutableMap()
+            var wireMethod = if (canonical) authorityMethod(method) else method
+            var canSend = true
+            if (canonical) {
+                authorityParams(method, wireParams)
+                val modelChange = method == WsMethods.CONFIG_SET && params["key"] == "model"
+                if (modelChange || method == WsMethods.SESSION_BRANCH) {
+                    val mutation =
+                        if (modelChange) {
+                            canonicalModelMutation(wireParams, id)
+                        } else {
+                            val sid = params["session_id"] as? String
+                            val title = (params["name"] as? String)?.takeIf(String::isNotBlank)
+                            sid?.let { mutationParams(it, "branch", title?.let { mapOf("title" to it) }.orEmpty()) }
+                        }
+                    if (mutation == null) {
+                        canSend = false
+                    } else {
+                        wireMethod = "session.mutate"
+                        wireParams.clear()
+                        wireParams.putAll(mutation)
+                        scope.serverProfileId?.let { wireParams["profile"] = it }
+                    }
+                }
+                if (method == WsMethods.SESSION_INTERRUPT) {
+                    scope.serverProfileId?.let { wireParams["profile"] = it }
+                }
+            }
+            val request =
+                JsonRpcRequest(
+                    id = id,
+                    method = wireMethod,
+                    params = wireParams.mapValues { it.value.toJsonElement() },
+                )
+            val json = OkHttpProvider.json.encodeToString(request)
+            if (BuildConfig.DEBUG) Log.d(TAG, "WS send chars=${json.length}")
             val replyPendingBeforeSend = pendingReply
             if (method == WsMethods.PROMPT_SUBMIT) {
                 pendingPromptSubmits.add(id)
                 pendingReply = true
             }
             onSent?.invoke(id)
-            if (method == WsMethods.APPROVAL_RESPOND || method == WsMethods.APPROVAL_RECEIVED ||
+            if (!canSend || method == WsMethods.APPROVAL_RESPOND || method == WsMethods.APPROVAL_RECEIVED ||
                 method == WsMethods.CLARIFY_RESPOND || method == WsMethods.CLARIFY_LOCK ||
                 method == WsMethods.REQUEST_ANSWER
             ) {
@@ -1468,7 +1668,6 @@ object HermesWsClient {
             }
             val ws = webSocket
             if (ws != null && connected.get()) {
-                val scope = _connectionScope.value
                 if (!OfflineSendPolicy.mayQueue(method) &&
                     (
                         scope == null || !matchesCurrentScope(scope) ||
@@ -1536,6 +1735,7 @@ object HermesWsClient {
         id: String,
         replyPendingBeforeSend: Boolean,
     ) {
+        pendingModelMutations.remove(id)
         if (pendingPromptSubmits.remove(id) && pendingPromptSubmits.isEmpty() &&
             !replyPendingBeforeSend
         ) {
@@ -1633,25 +1833,56 @@ object HermesWsClient {
 
     // ── Sequence tracking & replay on reconnect (issue #1016) ─────────────
 
-    private fun triggerReplay() {
-        if (lastSeenSeq.isEmpty() || replayInFlight) return
+    private fun triggerReplay(
+        scope: ConnectionScope,
+        hello: CompletableDeferred<Any?>?,
+        onReady: (useLegacy: Boolean) -> Unit,
+    ) {
         replayJob?.cancel()
         replayJob =
-            wsScope.launch {
-                fetchReplay()
+            wsScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                fetchReplay(scope, hello, onReady)
             }
     }
 
-    private suspend fun fetchReplay() {
-        if (replayInFlight || lastSeenSeq.isEmpty()) return
-        val scope = _connectionScope.value ?: return
+    private suspend fun fetchReplay(
+        scope: ConnectionScope,
+        hello: CompletableDeferred<Any?>? = null,
+        onReady: (useLegacy: Boolean) -> Unit = {},
+    ) {
+        if (replayInFlight) return
+        var useLegacy = hello == null
         replayInFlight = true
         val sessionsToReplay = lastSeenSeq.keys().toList()
-        for (sid in sessionsToReplay) {
-            replayHold[sid] = Collections.synchronizedList(mutableListOf())
-        }
+        val heldBySession =
+            sessionsToReplay.associateWith {
+                Collections.synchronizedList(mutableListOf<HeldReplayEvent>())
+            }
+        replayHold.putAll(heldBySession)
         try {
+            val helloResult =
+                try {
+                    hello?.await().asRpcMap()?.takeIf { it["capabilities_result"] is Map<*, *> }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            if (!matchesCurrentScope(scope)) return
+            onReady(helloResult == null)
+            val folded =
+                synchronized(outboundLock) {
+                    if (!matchesCurrentScope(scope)) return
+                    if (helloResult ==
+                        null
+                    ) {
+                        emptySet()
+                    } else {
+                        applyHelloReplay(scope, sessionsToReplay.toSet(), helloResult)
+                    }
+                }
             for (sid in sessionsToReplay) {
+                if (sid in folded || !matchesCurrentScope(scope)) continue
                 val lastSeen = lastSeenSeq[sid] ?: continue
                 try {
                     val result =
@@ -1668,59 +1899,9 @@ object HermesWsClient {
                         ).await()
                     if (!matchesCurrentScope(scope)) return
 
-                    @Suppress("UNCHECKED_CAST")
-                    val resultMap =
-                        when (result) {
-                            is JsonElement -> result.toAny() as? Map<String, Any?>
-                            is Map<*, *> -> result as? Map<String, Any?>
-                            else -> null
-                        }
-                    if (resultMap != null) {
-                        val epoch = resultMap["epoch"] as? String
-                        val latest = (resultMap["latest_seq"] as? Number)?.toInt()
-                        val sessionEpoch = resultMap["replay_epoch"] as? String
-                        val previousSessionEpoch = sessionEpoch?.let { sessionReplayEpochs.put(sid, it) }
-                        val epochChanged =
-                            if (sessionEpoch != null) {
-                                previousSessionEpoch != null && previousSessionEpoch != sessionEpoch
-                            } else {
-                                epoch != null && replayEpoch != null && epoch != replayEpoch
-                            }
-                        val requiresSnapshot =
-                            resultMap["truncated"] == true || resultMap["snapshot_required"] == true || epochChanged
-                        if (requiresSnapshot) {
-                            reportReplayGap(scope, sid, latest)
-                            continue
-                        }
-                        if (sessionEpoch == null && !epoch.isNullOrEmpty()) replayEpoch = epoch
-                        val eventsList = (resultMap["events"] as? List<*>)?.filterIsInstance<Map<String, Any?>>()
-                        if (eventsList != null) {
-                            for (eventMap in eventsList) {
-                                val eventSeq = (eventMap["seq"] as? Number)?.toInt()
-                                val eventSid = (eventMap["session_id"] as? String) ?: sid
-                                if (eventSeq != null && eventSid.isNotEmpty()) {
-                                    val prev = lastSeenSeq[eventSid] ?: 0
-                                    if (eventSeq <= prev) continue
-                                    lastSeenSeq[eventSid] = eventSeq
-                                }
-                                val parsedEvent = EventParser.parseParams(eventMap)
-                                val finalEvent =
-                                    if (parsedEvent is WsEvent.MessageComplete) {
-                                        parsedEvent.copy(
-                                            storedSessionId =
-                                                ActiveSessionHolder.resolveStoredSessionId(
-                                                    scope,
-                                                    parsedEvent.sessionId,
-                                                ),
-                                        )
-                                    } else {
-                                        parsedEvent
-                                    }
-                                parsedEvents.tryEmit(finalEvent)
-                                emitScoped(scope, finalEvent)
-                            }
-                        }
-                        // open_requests was admitted before PendingCall metadata was removed.
+                    synchronized(outboundLock) {
+                        if (!matchesCurrentScope(scope)) return
+                        result.asRpcMap()?.let { applyReplayWindow(scope, sid, it) }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -1731,23 +1912,112 @@ object HermesWsClient {
                 }
             }
         } finally {
-            for (sid in sessionsToReplay) {
-                val held = replayHold.remove(sid)
-                if (held != null && matchesCurrentScope(scope)) {
-                    synchronized(held) {
-                        for ((heldSeq, heldEvent) in held) {
-                            if (heldSeq != null) {
-                                val prev = lastSeenSeq[sid] ?: 0
-                                if (heldSeq <= prev) continue
-                                lastSeenSeq[sid] = heldSeq
-                            }
-                            parsedEvents.tryEmit(heldEvent)
-                            emitScoped(scope, heldEvent)
-                        }
+            synchronized(outboundLock) {
+                for ((sid, held) in heldBySession) {
+                    if (replayHold[sid] !== held) continue
+                    replayHold.remove(sid)
+                    if (!matchesCurrentScope(scope)) continue
+                    for (frame in held) {
+                        if (!acceptSequence(scope, sid, frame.seq, frame.epoch)) continue
+                        parsedEvents.tryEmit(frame.event)
+                        emitScoped(scope, frame.event)
                     }
                 }
+                if (matchesCurrentScope(scope)) replayInFlight = false
             }
-            replayInFlight = false
+        }
+    }
+
+    private fun acceptSequence(
+        scope: ConnectionScope,
+        sid: String,
+        seq: Int,
+        epoch: String?,
+    ): Boolean {
+        val previous = epoch?.let { sessionReplayEpochs.put(sid, it) }
+        if (previous != null && previous != epoch) reportReplayGap(scope, sid, seq - 1)
+        if (seq <= (lastSeenSeq[sid] ?: 0)) return false
+        lastSeenSeq[sid] = seq
+        return true
+    }
+
+    private fun Any?.asRpcMap(): Map<*, *>? = (if (this is JsonElement) toAny() else this) as? Map<*, *>
+
+    private fun applyHelloReplay(
+        scope: ConnectionScope,
+        sessions: Set<String>,
+        result: Map<*, *>,
+    ): Set<String> {
+        val handled = mutableSetOf<String>()
+        val windows = (result["per_session_replay"] as? List<*>).orEmpty().filterIsInstance<Map<*, *>>()
+        for (window in windows) {
+            val sid = window["session_id"] as? String ?: continue
+            if (sid !in sessions || !handled.add(sid)) continue
+            when (window["error"]) {
+                null -> {
+                    applyReplayWindow(scope, sid, window)
+                }
+
+                "not_found" -> {
+                    lastSeenSeq.remove(sid)
+                    sessionReplayEpochs.remove(sid)
+                    reportReplayGap(scope, sid, null)
+                }
+
+                else -> {
+                    reportReplayGap(scope, sid, null)
+                }
+            }
+        }
+        val requests = (result["open_requests"] as? List<*>).orEmpty().filterIsInstance<Map<*, *>>()
+        val bySession = requests.groupBy { (it["params"] as? Map<*, *>)?.get("session_id") as? String }
+        for ((sid, entries) in bySession) {
+            if (sid == null || sid !in handled) continue
+            // The union does not describe canonical pending prompts from session.resume.
+            restoreVaultPrompts(scope, mapOf("open_requests" to entries), sid, complete = false)
+        }
+        return handled
+    }
+
+    private fun applyReplayWindow(
+        scope: ConnectionScope,
+        sid: String,
+        result: Map<*, *>,
+    ) {
+        val epoch = result["epoch"] as? String
+        val sessionEpoch = result["replay_epoch"] as? String
+        val previous = sessionEpoch?.let { sessionReplayEpochs.put(sid, it) }
+        val epochChanged =
+            if (sessionEpoch != null) {
+                previous != null && previous != sessionEpoch
+            } else {
+                epoch != null && replayEpoch != null && epoch != replayEpoch
+            }
+        if (result["truncated"] == true || result["snapshot_required"] == true || epochChanged) {
+            reportReplayGap(scope, sid, (result["latest_seq"] as? Number)?.toInt())
+            return
+        }
+        if (sessionEpoch == null && !epoch.isNullOrEmpty()) replayEpoch = epoch
+        val events = (result["events"] as? List<*>).orEmpty()
+        for (entry in events) {
+            @Suppress("UNCHECKED_CAST")
+            val event = entry as? Map<String, Any?> ?: continue
+            if ((event["session_id"] ?: sid) != sid) continue
+            val seq = (event["seq"] as? Number)?.toInt()
+            if (seq != null) {
+                if (seq <= (lastSeenSeq[sid] ?: 0)) continue
+                lastSeenSeq[sid] = seq
+            }
+            noteExecutionGeneration(scope, event)
+            val parsed = EventParser.parseParams(event)
+            val resolved =
+                if (parsed is WsEvent.MessageComplete) {
+                    parsed.copy(storedSessionId = ActiveSessionHolder.resolveStoredSessionId(scope, parsed.sessionId))
+                } else {
+                    parsed
+                }
+            parsedEvents.tryEmit(resolved)
+            emitScoped(scope, resolved)
         }
     }
 
@@ -1797,6 +2067,7 @@ object HermesWsClient {
         sessionReplayEpochs.clear()
         replayHold.clear()
         replayEpoch = null
+        replayRoute = null
         replayInFlight = false
     }
 
@@ -1810,7 +2081,8 @@ object HermesWsClient {
 
     @VisibleForTesting
     internal suspend fun fetchReplayForTest() {
-        fetchReplay()
+        val scope = _connectionScope.value ?: return
+        fetchReplay(scope)
     }
 
     // ── Internal ─────────────────────────────────────────────────────────
@@ -1934,8 +2206,144 @@ object HermesWsClient {
         private val scope: ConnectionScope,
     ) : WebSocketListener() {
         private var advertisedServerRequests = false
+        private var readyJob: Job? = null
+        private var handshakeStarted = false
 
         private fun isCurrent(): Boolean = isCurrentGeneration(generation)
+
+        private fun advertiseServerRequests(socket: WebSocket) {
+            if (advertisedServerRequests) return
+            advertisedServerRequests =
+                socket.send(
+                    OkHttpProvider.json.encodeToString(
+                        JsonRpcRequest(
+                            id = "mobile-capabilities-${scope.generation}",
+                            method = "client.capabilities",
+                            params = mapOf("server_requests" to true.toJsonElement()),
+                        ),
+                    ),
+                )
+        }
+
+        private fun observeReadyEpoch(ready: Map<*, *>?) {
+            val priorEpoch = replayEpoch
+            val readyEpoch = (ready?.get("replay_epoch") as? String)?.takeIf(String::isNotBlank)
+            if (readyEpoch != null) {
+                if (authorityScope != scope && priorEpoch != null && readyEpoch != priorEpoch) {
+                    val interrupted = lastSeenSeq.keys.toList()
+                    lastSeenSeq.clear()
+                    sessionReplayEpochs.clear()
+                    interrupted.forEach { reportReplayGap(scope, it, null) }
+                }
+                replayEpoch = readyEpoch
+            }
+        }
+
+        private fun startHandshake(
+            socket: WebSocket,
+            readyEvent: WsEvent.GatewayReady? = null,
+        ) {
+            synchronized(outboundLock) {
+                if (!isCurrent() || HermesWsClient.webSocket !== socket) return
+                val ready = readyEvent?.data
+                if (handshakeStarted) {
+                    if (readyEvent != null && connected.get()) {
+                        if (ready?.get("session_authority") == true) authorityScope = scope
+                        observeReadyEpoch(ready)
+                        if (foldedHandshakeScope != scope) advertiseServerRequests(socket)
+                        probeGatewayCapabilities(scope)
+                        publishGatewayReady(readyEvent)
+                    }
+                    return
+                }
+                handshakeStarted = true
+                authorityScope = scope.takeIf { ready?.get("session_authority") == true }
+                foldedHandshakeScope = scope.takeIf { ready?.get("resumed_handshake") == true }
+                executionGenerations.clear()
+                sessionRevisions.clear()
+                modelConfirmations.clear()
+                pendingModelMutations.clear()
+                readyJob?.cancel()
+                readyJob = null
+                val route = scope.copy(generation = 0)
+                if (replayRoute != null && replayRoute != route) {
+                    lastSeenSeq.clear()
+                    sessionReplayEpochs.clear()
+                    replayEpoch = null
+                }
+                replayRoute = route
+                val priorEpoch = replayEpoch
+                observeReadyEpoch(ready)
+                val hello =
+                    if (ready?.get("resumed_handshake") == true) {
+                        val watermarks = lastSeenSeq.entries.take(256).associate { it.toPair() }
+                        requestFixedScope(
+                            scope,
+                            CLIENT_HELLO,
+                            buildMap {
+                                put("capabilities", mapOf("server_requests" to true))
+                                put("watermarks", watermarks)
+                                put("session_epochs", sessionReplayEpochs.filterKeys { it in watermarks })
+                                scope.serverProfileId?.let { profile ->
+                                    put("session_profiles", watermarks.mapValues { profile })
+                                }
+                                priorEpoch?.let { put("replay_epoch", it) }
+                            },
+                            timeoutMs = 5_000L,
+                        )
+                    } else {
+                        if (ready != null) advertiseServerRequests(socket)
+                        null
+                    }
+                triggerReplay(scope, hello) { legacy ->
+                    completeHandshake(socket, legacy && readyEvent != null, readyEvent)
+                }
+            }
+        }
+
+        private fun completeHandshake(
+            socket: WebSocket,
+            advertiseLegacy: Boolean,
+            ready: WsEvent.GatewayReady?,
+        ) {
+            synchronized(outboundLock) {
+                if (!isCurrent() || HermesWsClient.webSocket !== socket || closingSocket === socket) return
+                if (advertiseLegacy) {
+                    foldedHandshakeScope = null
+                    advertiseServerRequests(socket)
+                }
+                connected.set(true)
+                _connectionStatus.value = ConnectionStatus.CONNECTED
+                currentBackoff = initialBackoffMs
+                startHealthTracking()
+                if (ready != null) {
+                    probeGatewayCapabilities(scope)
+                    publishGatewayReady(ready)
+                }
+                while (true) {
+                    val msg = messageQueue.peek() ?: break
+                    if (!isRetryableMessage(msg)) {
+                        Log.w(TAG, "Dropping non-replayable queued request")
+                        messageQueue.poll()
+                        markQueuedMessageSent(msg)
+                        continue
+                    }
+                    if (BuildConfig.DEBUG) Log.d(TAG, "WS queue send chars=${msg.length}")
+                    if (!socket.send(msg)) {
+                        recoverRejectedSocket(socket)
+                        break
+                    }
+                    messageQueue.poll()
+                    markQueuedMessageSent(msg)
+                }
+            }
+            disconnectIfIdleInBackground()
+        }
+
+        private fun publishGatewayReady(event: WsEvent.GatewayReady) {
+            parsedEvents.tryEmit(event)
+            emitScoped(scope, event)
+        }
 
         override fun onOpen(
             webSocket: WebSocket,
@@ -1947,34 +2355,17 @@ object HermesWsClient {
                     return
                 }
                 HermesWsClient.webSocket = webSocket
+                connected.set(false)
                 closingSocket = null
                 outboundDrainJob?.cancel()
                 outboundDrainJob = null
                 Log.i(TAG, "WebSocket opened")
-                connected.set(true)
-                _connectionStatus.value = ConnectionStatus.CONNECTED
-                currentBackoff = initialBackoffMs
-                startHealthTracking()
-
-                while (true) {
-                    val msg = messageQueue.peek() ?: break
-                    if (!isRetryableMessage(msg)) {
-                        Log.w(TAG, "Dropping non-replayable queued request")
-                        messageQueue.poll()
-                        markQueuedMessageSent(msg)
-                        continue
+                readyJob =
+                    wsScope.launch {
+                        delay(1_000L)
+                        startHandshake(webSocket)
                     }
-                    if (BuildConfig.DEBUG) Log.d(TAG, "WS queue send chars=${msg.length}")
-                    if (!webSocket.send(msg)) {
-                        recoverRejectedSocket(webSocket)
-                        break
-                    }
-                    messageQueue.poll()
-                    markQueuedMessageSent(msg)
-                }
-                triggerReplay()
             }
-            disconnectIfIdleInBackground()
         }
 
         override fun onMessage(
@@ -1989,7 +2380,8 @@ object HermesWsClient {
             // (issue #526) before fanning the parsed event out to collectors.
             val event =
                 try {
-                    val rpc = OkHttpProvider.json.decodeFromString<JsonRpcResponse>(text)
+                    val rpc =
+                        acceptAuthorityResponse(scope, OkHttpProvider.json.decodeFromString<JsonRpcResponse>(text))
                     if (rpc.id != null && rpc.method != null) {
                         val request = EventParser.parse(rpc)
                         if (request is WsEvent.VaultRequest || request is WsEvent.ApprovalRequest ||
@@ -2010,26 +2402,10 @@ object HermesWsClient {
                         }
                         return
                     }
-                    if (!advertisedServerRequests && rpc.method == "event" &&
-                        rpc.params?.get("type") == "gateway.ready".toJsonElement()
-                    ) {
-                        // The gateway otherwise declines masked prompts immediately without sending them.
-                        advertisedServerRequests =
-                            webSocket.send(
-                                OkHttpProvider.json.encodeToString(
-                                    JsonRpcRequest(
-                                        id = "mobile-capabilities-${scope.generation}",
-                                        method = "client.capabilities",
-                                        params = mapOf("server_requests" to true.toJsonElement()),
-                                    ),
-                                ),
-                            )
-                    }
-                    if (rpc.method == "event" &&
-                        rpc.params?.get("type") == "gateway.ready".toJsonElement()
-                    ) {
-                        // Share this read with submissions that arrive before the advertisement.
-                        probeGatewayCapabilities(scope)
+                    if (rpc.method == "event" && rpc.params?.get("type") == "gateway.ready".toJsonElement()) {
+                        val ready = EventParser.parse(rpc, text) as? WsEvent.GatewayReady ?: return
+                        startHandshake(webSocket, ready)
+                        return
                     }
                     // Resolve pending request() calls with the RAW JsonElement from
                     // rpc.result, BEFORE EventParser.parse() converts it via toAny().
@@ -2065,35 +2441,41 @@ object HermesWsClient {
                             reportReplayGap(scope, sid, (payload?.get("latest_seq") as? Number)?.toInt())
                             return
                         }
+                        synchronized(outboundLock) {
+                            noteExecutionGeneration(scope, params)
+                            if (params?.get("type") ==
+                                "session.info"
+                            ) {
+                                noteExecutionGeneration(scope, params["payload"] as? Map<*, *>)
+                            }
+                        }
                         val seq = (params?.get("seq") as? Number)?.toInt()
                         if (!sid.isNullOrBlank() && seq != null) {
-                            val epoch = params["replay_epoch"] as? String
-                            val previous = epoch?.let { sessionReplayEpochs.put(sid, it) }
-                            if (previous != null && previous != epoch) reportReplayGap(scope, sid, seq - 1)
-                            val prev = lastSeenSeq[sid] ?: 0
-                            if (seq <= prev) {
-                                return
-                            }
-                            val parsed = EventParser.parse(rpc, text)
-                            val finalEvent =
-                                if (parsed is WsEvent.MessageComplete) {
-                                    parsed.copy(
-                                        storedSessionId =
-                                            ActiveSessionHolder.resolveStoredSessionId(
-                                                scope,
-                                                parsed.sessionId,
-                                            ),
-                                    )
-                                } else {
-                                    parsed
+                            synchronized(outboundLock) {
+                                if (!isCurrent()) return
+                                val epoch = params["replay_epoch"] as? String
+                                val parsed = EventParser.parse(rpc, text)
+                                val finalEvent =
+                                    if (parsed is WsEvent.MessageComplete) {
+                                        parsed.copy(
+                                            storedSessionId =
+                                                ActiveSessionHolder.resolveStoredSessionId(
+                                                    scope,
+                                                    parsed.sessionId,
+                                                ),
+                                        )
+                                    } else {
+                                        parsed
+                                    }
+                                val held = replayHold[sid]
+                                if (held != null) {
+                                    held.add(HeldReplayEvent(seq, epoch, finalEvent))
+                                    return
                                 }
-                            if (replayInFlight && replayHold.containsKey(sid)) {
-                                replayHold[sid]?.add(seq to finalEvent)
-                                return
+                                if (!acceptSequence(scope, sid, seq, epoch)) return
+                                parsedEvents.tryEmit(finalEvent)
+                                emitScoped(scope, finalEvent)
                             }
-                            lastSeenSeq[sid] = seq
-                            parsedEvents.tryEmit(finalEvent)
-                            emitScoped(scope, finalEvent)
                             return
                         }
                     }
@@ -2171,6 +2553,10 @@ object HermesWsClient {
             synchronized(outboundLock) {
                 if (!isCurrent()) return
                 connectionGeneration.incrementAndGet()
+                readyJob?.cancel()
+                replayJob?.cancel()
+                replayHold.clear()
+                replayInFlight = false
                 closingSocket = null
                 outboundDrainJob?.cancel()
                 outboundDrainJob = null
@@ -2201,6 +2587,10 @@ object HermesWsClient {
             synchronized(outboundLock) {
                 if (!isCurrent()) return
                 connectionGeneration.incrementAndGet()
+                readyJob?.cancel()
+                replayJob?.cancel()
+                replayHold.clear()
+                replayInFlight = false
                 closingSocket = null
                 outboundDrainJob?.cancel()
                 outboundDrainJob = null

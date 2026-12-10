@@ -29,6 +29,10 @@
     <string name="action_clear">Clear</string>
     <string name="action_ok">OK</string>
     <string name="action_progress_starting">Starting…</string>
+    <string name="action_progress_waiting_for_idle">Waiting for active work to finish…</string>
+    <string name="action_progress_cancelling">Cancelling…</string>
+    <string name="action_progress_cancelled">Cancelled</string>
+    <string name="action_progress_unknown">Outcome unknown</string>
     <string name="action_progress_running">Running…</string>
     <string name="action_progress_succeeded">Completed</string>
     <string name="action_progress_failed">Failed</string>

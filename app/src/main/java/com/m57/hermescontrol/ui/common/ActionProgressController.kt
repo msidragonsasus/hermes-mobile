@@ -1,5 +1,6 @@
 package com.m57.hermescontrol.ui.common
 
+import com.m57.hermescontrol.data.model.ActionResponse
 import com.m57.hermescontrol.data.model.ActionStatusResponse
 import com.m57.hermescontrol.data.remote.ApiClient
 import com.m57.hermescontrol.data.remote.NetworkResult
@@ -21,6 +22,10 @@ enum class ActionProgressPhase {
 
     /** The action is running; the controller is polling its status log. */
     RUNNING,
+    WAITING_FOR_IDLE,
+    CANCELLING,
+    CANCELLED,
+    UNKNOWN,
 
     /** The action exited with code 0. */
     SUCCEEDED,
@@ -45,6 +50,7 @@ data class ActionProgressState(
      * (e.g. a structured update receipt). Empty unless the host pushes them.
      */
     val trailingLines: List<String> = emptyList(),
+    val actionId: String? = null,
 )
 
 /**
@@ -90,12 +96,29 @@ class ActionProgressController(
      *
      * @param actionName action name returned by the trigger response.
      */
-    fun markStarted(actionName: String) {
+    fun markUpdateStarted(response: ActionResponse) {
+        val name = response.name
+        if (response.ok == false || name.isNullOrBlank()) {
+            fail(
+                listOfNotNull(response.message ?: response.error, response.update_command)
+                    .joinToString("\n")
+                    .ifBlank { "The server did not accept the update." },
+            )
+            return
+        }
+        markStarted(name, response.action_id)
+    }
+
+    fun markStarted(
+        actionName: String,
+        actionId: String? = null,
+    ) {
         pollJob?.cancel()
         _state.update {
             it.copy(
                 phase = ActionProgressPhase.RUNNING,
                 actionName = actionName,
+                actionId = actionId,
                 lines = emptyList(),
                 exitCode = null,
                 error = null,
@@ -107,25 +130,42 @@ class ActionProgressController(
                 while (isActive) {
                     delay(pollIntervalMs)
                     when (
-                        val result = statusRequest(actionName)
+                        val result =
+                            if (actionId == null) {
+                                statusRequest(actionName)
+                            } else {
+                                safeApiCall { ApiClient.hermesApi.getActionStatus(actionName, actionId = actionId) }
+                            }
                     ) {
                         is NetworkResult.Success -> {
                             consecutiveFailures = 0
                             val status = result.data
+                            val receiptMatches = actionId != null && status.receipt?.actionId == actionId
+                            val matches =
+                                actionId == null || status.action_id == actionId ||
+                                    (status.action_id == null && receiptMatches)
                             val done = status.running != true
+                            if (!matches) {
+                                _state.update { it.copy(phase = ActionProgressPhase.UNKNOWN) }
+                                break
+                            }
                             _state.update {
                                 it.copy(
                                     lines = status.lines ?: it.lines,
                                     exitCode = status.exit_code,
                                     phase =
                                         when {
+                                            status.cancelling == true -> ActionProgressPhase.CANCELLING
+                                            status.cancelled == true -> ActionProgressPhase.CANCELLED
+                                            status.waiting_for_idle == true -> ActionProgressPhase.WAITING_FOR_IDLE
                                             !done -> ActionProgressPhase.RUNNING
+                                            actionId != null && status.exit_code == null -> ActionProgressPhase.UNKNOWN
                                             status.exit_code == 0 -> ActionProgressPhase.SUCCEEDED
                                             else -> ActionProgressPhase.FAILED
                                         },
                                 )
                             }
-                            if (done) {
+                            if (done && status.cancelling != true) {
                                 onFinished?.invoke(status)
                                 break
                             }
@@ -139,7 +179,14 @@ class ActionProgressController(
                             if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
                                 _state.update {
                                     it.copy(
-                                        phase = ActionProgressPhase.FAILED,
+                                        phase =
+                                            if (actionId ==
+                                                null
+                                            ) {
+                                                ActionProgressPhase.FAILED
+                                            } else {
+                                                ActionProgressPhase.UNKNOWN
+                                            },
                                         error = result.error.message,
                                     )
                                 }

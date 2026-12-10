@@ -24,6 +24,10 @@
 <string name="action_clear">مسح</string>
 <string name="action_ok">موافق</string>
 <string name="action_progress_starting">جارٍ البدء…</string>
+<string name="action_progress_waiting_for_idle">جارٍ انتظار اكتمال العمل النشط…</string>
+<string name="action_progress_cancelling">جارٍ الإلغاء…</string>
+<string name="action_progress_cancelled">تم الإلغاء</string>
+<string name="action_progress_unknown">النتيجة غير معروفة</string>
 <string name="action_progress_running">قيد التشغيل…</string>
 <string name="action_progress_succeeded">اكتمل</string>
 <string name="action_progress_failed">فشل</string>

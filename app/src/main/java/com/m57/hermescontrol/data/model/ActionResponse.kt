@@ -10,6 +10,7 @@ data class ActionResponse(
     val error: String? = null,
     val message: String? = null,
     val uploaded_bytes: Long? = null,
+    val action_id: String? = null,
     val update_command: String? = null,
 )
 

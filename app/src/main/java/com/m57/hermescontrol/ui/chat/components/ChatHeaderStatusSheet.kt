@@ -51,6 +51,7 @@ internal fun ChatHeaderStatusSheet(
     currentSessionModel: String?,
     reasoningLevel: String?,
     canDisableReasoning: Boolean?,
+    advertisedReasoningEfforts: List<String>? = null,
     supportsReasoning: Boolean?,
     usedContextTokens: Long?,
     fullContextTokens: Long?,
@@ -171,6 +172,7 @@ internal fun ChatHeaderStatusSheet(
                 ReasoningLevelPanel(
                     reasoningLevel = reasoningLevel,
                     canDisableReasoning = canDisableReasoning,
+                    advertisedReasoningEfforts = advertisedReasoningEfforts,
                     onSelect = onSelectReasoning,
                     modifier = Modifier.testTag("header_sheet_reasoning_card"),
                 )

@@ -96,8 +96,19 @@ class BotDefaultsViewModel(
                             if (capabilities?.reasoning == false) {
                                 emptyList()
                             } else {
-                                schema?.fields?.get("agent.reasoning_effort")?.options
-                                    ?: availableReasoningLevels(capabilities?.can_disable_reasoning).map { it.first }
+                                val modelEfforts =
+                                    availableReasoningLevels(
+                                        capabilities?.can_disable_reasoning,
+                                        capabilities?.reasoning_efforts,
+                                    ).map { it.first }
+                                val schemaEfforts = schema?.fields?.get("agent.reasoning_effort")?.options
+                                if (capabilities?.reasoning_efforts.isNullOrEmpty() &&
+                                    capabilities?.can_disable_reasoning != false
+                                ) {
+                                    schemaEfforts ?: modelEfforts
+                                } else {
+                                    modelEfforts.filter { schemaEfforts == null || it in schemaEfforts }
+                                }
                             },
                         providers =
                             providers ?: state.value.providers,

@@ -2699,6 +2699,12 @@ class ChatViewModel(
 
             WsMethods.SESSION_BRANCH -> {
                 val resultMap = result as? Map<String, Any?> ?: return
+                val canonicalChild = (resultMap["branched_session_id"] as? String)?.takeIf(String::isNotBlank)
+                if (canonicalChild != null) {
+                    switchSession(canonicalChild)
+                    loadSessions()
+                    return
+                }
                 // The result carries BOTH ids: `session_id` is the runtime
                 // registry id, `stored_session_id` is the DB key. currentSessionId
                 // must stay the storage key — storing the runtime id here made
@@ -2755,7 +2761,13 @@ class ChatViewModel(
                 // pre-tool text behind on interrupt; with that seal gone, the
                 // partial would otherwise vanish entirely.
                 sealStreamingMessageIfAny()
-                val confirmed = (result as? Map<*, *>)?.get("status") == "interrupted"
+                val reply = result as? Map<*, *>
+                val confirmed =
+                    reply?.get("status") == "interrupted" ||
+                        (
+                            (reply?.get("ref") as? Map<*, *>)?.get("session_id") == runtimeSessionId &&
+                                runtimeSessionId != null
+                        )
                 _uiState.update {
                     it.copy(
                         isAgentTyping = false,
@@ -2773,7 +2785,14 @@ class ChatViewModel(
                 }
                 _streamingState.update { StreamingState(turnEnded = true) }
                 streamingController.resetStreaming()
-                addSystemMessage("Session interrupted")
+                val held = confirmed && sessionScope?.let(wsClient::supportsQueueHold) == true
+                addSystemMessage(
+                    if (held) {
+                        "Session interrupted. Use /resume-queue to continue queued prompts."
+                    } else {
+                        "Session interrupted"
+                    },
+                )
                 if (confirmed && stoppedSteers.isNotEmpty()) persistTranscript()
             }
 
@@ -2955,7 +2974,7 @@ class ChatViewModel(
         // Mirror the active runtime session id app-wide (issue #532).
         ActiveSessionHolder.setScoped(runtimeSessionId ?: sessionId, sessionId, sessionScope)
         request?.scope?.let {
-            if (request.resync) wsClient.adoptReplaySnapshot(it, runtimeId, resultMap)
+            wsClient.adoptReplaySnapshot(it, runtimeId, resultMap)
             wsClient.restoreVaultPrompts(it, resultMap, runtimeId, request.snapshotStartedAt)
         }
         if (request?.resync != true) addSystemMessage("Session resumed")
@@ -4444,9 +4463,10 @@ class ChatViewModel(
         val status = result["status"] as? String
         val snapshotInfo = result["info"] as? Map<*, *>
         val canonicalSettled =
-            request.resync && !running && (result["prompts"] as? List<*>)?.isEmpty() == true &&
+            !running && (result["prompts"] as? List<*>)?.isEmpty() == true &&
+                (result["pending"] as? List<*>)?.isEmpty() == true &&
                 snapshotInfo?.get("desktop_protocol") == "hermes-gateway-v1"
-        val isIdle = !running && status == "idle" && result["hydrating"] != true
+        val isIdle = !running && (status == "idle" || canonicalSettled) && result["hydrating"] != true
         val noRunningTurn = !running && status == null && result["hydrating"] != true && state.responseStatusUnknown
         queueTurnObserved = running
         queueExecutionIdle = isIdle
@@ -4804,6 +4824,11 @@ class ChatViewModel(
             return
         }
 
+        if (command.equals("/resume-queue", ignoreCase = true)) {
+            resumeHeldQueue()
+            return
+        }
+
         // Block desktop/CLI-only + TUI-only commands that don't function on
         // mobile (issue #576, deliverable #3). These are also hidden from the
         // suggestion menu, but a user can still type one — intercept it here
@@ -5003,14 +5028,7 @@ class ChatViewModel(
             val result = safeApiCall { ApiClient.hermesApi.updateHermes() }
             when (result) {
                 is NetworkResult.Success -> {
-                    val name = result.data.name
-                    if (name != null) {
-                        actionProgress.markStarted(name)
-                    } else {
-                        actionProgress.fail(
-                            "Update started but the backend did not report an action name",
-                        )
-                    }
+                    actionProgress.markUpdateStarted(result.data)
                 }
 
                 is NetworkResult.Failure -> {
@@ -5305,8 +5323,29 @@ class ChatViewModel(
 
     // ── Session management ───────────────────────────────────────────────
 
+    private fun resumeHeldQueue() {
+        val runtimeId = runtimeSessionId ?: return
+        val scope = sessionScope ?: return
+        val generation = sessionGeneration
+        viewModelScope.launch {
+            val resumed =
+                try {
+                    wsClient.resumeHeldQueue(scope, runtimeId).await() != null
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+            if (generation != sessionGeneration || sessionScope != scope) return@launch
+            addSystemMessage(
+                if (resumed) "Session queue resumed" else "Could not confirm that the session queue resumed",
+            )
+        }
+    }
+
     fun interruptSession() {
         val sessionId = runtimeSessionId ?: return
+        val scope = sessionScope
         val state = _uiState.value
         val generation = sessionGeneration
         val inputs =
@@ -5318,7 +5357,10 @@ class ChatViewModel(
         viewModelScope.launch(ioDispatcher) {
             wsClient.send(
                 WsMethods.SESSION_INTERRUPT,
-                mapOf("session_id" to sessionId),
+                buildMap {
+                    put("session_id", sessionId)
+                    if (scope != null && wsClient.supportsQueueHold(scope)) put("hold_queue", true)
+                },
                 onSent = { id ->
                     if (inputs.isNotEmpty()) steerInputsAtStop[id] = inputs
                     trackSessionRequest(id, WsMethods.SESSION_INTERRUPT, generation, sessionId = state.currentSessionId)
@@ -5758,6 +5800,13 @@ class ChatViewModel(
                 _uiState.update { it.copy(errorMessage = "セッションへの接続後に推論強度を選択してください。") }
                 return
             }
+        val capabilities = _uiState.value.currentModelCapabilities
+        val allowed =
+            com.m57.hermescontrol.ui.chat.components.availableReasoningLevels(
+                capabilities?.can_disable_reasoning,
+                capabilities?.reasoning_efforts,
+            )
+        if (capabilities?.reasoning == false || allowed.none { it.first == level }) return
         val selection = ReasoningSelection(AuthManager.uiPreferenceScope(), sessionGeneration, level)
         viewModelScope.launch(ioDispatcher) {
             wsClient.send(

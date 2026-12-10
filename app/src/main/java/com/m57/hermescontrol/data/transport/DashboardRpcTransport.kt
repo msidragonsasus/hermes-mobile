@@ -145,6 +145,7 @@ class DashboardRpcTransport :
                 responseField to response,
             ),
         ) { body ->
+            if (body.string("prompt_id")?.let { it != ref.requestId } == true) return@execute null
             when (body.string("status")) {
                 "resolved" -> true
                 "already_resolved" -> false
@@ -274,7 +275,7 @@ class DashboardRpcTransport :
             terminalValue = PromptAcceptance.STREAMING,
         ) { result ->
             when (result.string("status")) {
-                "streaming" -> PromptAcceptance.STREAMING.takeUnless { redirect }
+                "streaming", "started" -> PromptAcceptance.STREAMING.takeUnless { redirect }
                 "queued" -> PromptAcceptance.QUEUED
                 "redirected" -> PromptAcceptance.REDIRECTED
                 "steered" -> PromptAcceptance.STEERED.takeUnless { redirect }
@@ -391,8 +392,12 @@ class DashboardRpcTransport :
                 )
             }
             val response = outcome as? JsonObject
-            if (method == WsMethods.SESSION_STEER && response?.string("status") == "rejected" &&
-                HermesWsClient.matchesCurrentScope(scope)
+            val correction = method == WsMethods.SESSION_STEER || method == WsMethods.SESSION_REDIRECT
+            val definitelyUndelivered =
+                (response?.get("delivered") as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == false ||
+                    (method == WsMethods.SESSION_STEER && response?.get("execution_generation") == null)
+            if (correction && response?.string("status") == "rejected" &&
+                definitelyUndelivered && HermesWsClient.matchesCurrentScope(scope)
             ) {
                 return SubmissionResult.NotSent
             }

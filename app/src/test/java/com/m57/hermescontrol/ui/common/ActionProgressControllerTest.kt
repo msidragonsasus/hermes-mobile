@@ -1,5 +1,6 @@
 package com.m57.hermescontrol.ui.common
 
+import com.m57.hermescontrol.data.model.ActionResponse
 import com.m57.hermescontrol.data.model.ActionStatusResponse
 import com.m57.hermescontrol.data.remote.ApiClient
 import com.m57.hermescontrol.data.remote.HermesApiService
@@ -71,6 +72,38 @@ class ActionProgressControllerTest {
         assertEquals(ActionProgressPhase.STARTING, state.phase)
         assertNull(state.actionName)
         assertTrue(state.lines.isEmpty())
+    }
+
+    @Test
+    fun `update refusal preserves the server explanation`() {
+        val controller = controller()
+        controller.open()
+        controller.markUpdateStarted(
+            ActionResponse(ok = false, name = "hermes-update", message = "Externally managed"),
+        )
+        tick()
+        assertEquals(ActionProgressPhase.FAILED, controller.state.value.phase)
+        assertEquals("Externally managed", controller.state.value.error)
+        assertNull(controller.state.value.actionName)
+    }
+
+    @Test
+    fun `update tracks idle drain by id and rejects another action result`() {
+        val controller = controller()
+        coEvery { mockApi.getActionStatus("hermes-update", actionId = "waiting-id") } returnsMany
+            listOf(
+                Response.success(
+                    ActionStatusResponse(action_id = "waiting-id", running = true, waiting_for_idle = true),
+                ),
+                Response.success(ActionStatusResponse(action_id = "different", running = false, exit_code = 0)),
+            )
+        controller.open()
+        controller.markUpdateStarted(ActionResponse(ok = true, name = "hermes-update", action_id = "waiting-id"))
+        tick()
+        assertEquals(ActionProgressPhase.WAITING_FOR_IDLE, controller.state.value.phase)
+        tick()
+        assertEquals(ActionProgressPhase.UNKNOWN, controller.state.value.phase)
+        assertNull(finishedExitCode)
     }
 
     @Test
