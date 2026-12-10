@@ -2151,6 +2151,15 @@ class HermesWsClientTest {
             )
         }
 
+    private fun adoptConnectionScope(scope: ConnectionScope) {
+        fun field(name: String) = HermesWsClient::class.java.getDeclaredField(name).apply { isAccessible = true }
+
+        @Suppress("UNCHECKED_CAST")
+        val scopeFlow = field("_connectionScope").get(HermesWsClient) as MutableStateFlow<ConnectionScope?>
+        scopeFlow.value = scope
+        field("connectionBaseUrl").set(HermesWsClient, AuthManager.getBaseUrl())
+    }
+
     private fun openLegacySocket(
         listener: WebSocketListener,
         socket: WebSocket,
@@ -2813,11 +2822,9 @@ class HermesWsClientTest {
         val listenerClass = Class.forName("com.m57.hermescontrol.data.ws.HermesWsClient\$WsListenerImpl")
         val constructor = listenerClass.declaredConstructors.single()
         constructor.isAccessible = true
-        val listener =
-            constructor.newInstance(
-                1,
-                ConnectionScope("synthetic", null, null, "test", 1),
-            ) as WebSocketListener
+        val scope = ConnectionScope("synthetic", null, null, "test", 1)
+        adoptConnectionScope(scope)
+        val listener = constructor.newInstance(1, scope) as WebSocketListener
         openLegacySocket(listener, pressuredSocket)
 
         assertFalse(HermesWsClient.isConnected)
@@ -2861,11 +2868,9 @@ class HermesWsClientTest {
                 1,
                 ConnectionScope("synthetic", null, null, "test", 1),
             ) as WebSocketListener
-        val currentListener =
-            constructor.newInstance(
-                2,
-                ConnectionScope("synthetic", null, null, "test", 2),
-            ) as WebSocketListener
+        val currentScope = ConnectionScope("synthetic", null, null, "test", 2)
+        adoptConnectionScope(currentScope)
+        val currentListener = constructor.newInstance(2, currentScope) as WebSocketListener
         val response = mockk<okhttp3.Response>(relaxed = true)
 
         staleListener.onOpen(staleSocket, response)

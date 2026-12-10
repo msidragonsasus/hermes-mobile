@@ -1839,6 +1839,9 @@ object HermesWsClient {
         onReady: (useLegacy: Boolean) -> Unit,
     ) {
         replayJob?.cancel()
+        // The cancelled replay cannot finish this handshake; without this reset a
+        // still-unwound job would make fetchReplay return before onReady connects.
+        replayInFlight = false
         replayJob =
             wsScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                 fetchReplay(scope, hello, onReady)
