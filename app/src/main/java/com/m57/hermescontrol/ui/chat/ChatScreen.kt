@@ -636,6 +636,7 @@ fun ChatScreen(
                     onModelTap = { viewModel.openModelPicker() },
                     onReasoningTap = { level -> viewModel.setReasoningLevel(level) },
                     canDisableReasoning = state.currentModelCapabilities?.can_disable_reasoning,
+                    advertisedReasoningEfforts = state.currentModelCapabilities?.reasoning_efforts,
                     supportsReasoning = state.currentModelCapabilities?.reasoning,
                 )
             },
@@ -1059,6 +1060,7 @@ fun ChatScreen(
                 currentSessionModel = state.currentSessionModel,
                 reasoningLevel = state.reasoningLevel,
                 canDisableReasoning = state.currentModelCapabilities?.can_disable_reasoning,
+                advertisedReasoningEfforts = state.currentModelCapabilities?.reasoning_efforts,
                 supportsReasoning = state.currentModelCapabilities?.reasoning,
                 usedContextTokens = state.usedContextTokens,
                 fullContextTokens = state.fullContextTokens,

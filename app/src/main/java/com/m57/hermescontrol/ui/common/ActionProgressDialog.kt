@@ -78,6 +78,8 @@ fun ActionProgressDialog(
                     when (state.phase) {
                         ActionProgressPhase.STARTING,
                         ActionProgressPhase.RUNNING,
+                        ActionProgressPhase.WAITING_FOR_IDLE,
+                        ActionProgressPhase.CANCELLING,
                         -> {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
@@ -94,7 +96,10 @@ fun ActionProgressDialog(
                             )
                         }
 
-                        ActionProgressPhase.FAILED -> {
+                        ActionProgressPhase.CANCELLED,
+                        ActionProgressPhase.UNKNOWN,
+                        ActionProgressPhase.FAILED,
+                        -> {
                             Icon(
                                 Icons.Filled.Error,
                                 contentDescription = null,
@@ -114,6 +119,22 @@ fun ActionProgressDialog(
 
                                 ActionProgressPhase.RUNNING -> {
                                     stringResource(R.string.action_progress_running)
+                                }
+
+                                ActionProgressPhase.WAITING_FOR_IDLE -> {
+                                    stringResource(R.string.action_progress_waiting_for_idle)
+                                }
+
+                                ActionProgressPhase.CANCELLING -> {
+                                    stringResource(R.string.action_progress_cancelling)
+                                }
+
+                                ActionProgressPhase.CANCELLED -> {
+                                    stringResource(R.string.action_progress_cancelled)
+                                }
+
+                                ActionProgressPhase.UNKNOWN -> {
+                                    stringResource(R.string.action_progress_unknown)
                                 }
 
                                 ActionProgressPhase.SUCCEEDED -> {

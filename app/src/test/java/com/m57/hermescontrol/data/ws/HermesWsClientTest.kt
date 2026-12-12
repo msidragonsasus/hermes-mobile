@@ -31,8 +31,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -406,7 +409,7 @@ class HermesWsClientTest {
             sent.add(firstArg())
             true
         }
-        listener.onOpen(socket, mockk(relaxed = true))
+        openLegacySocket(listener, socket)
         assertEquals(listOf(original, original), sent)
         assertEquals(BuildConfig.DEBUG, logs.any { it.startsWith("WS send chars=") })
         assertEquals(BuildConfig.DEBUG, logs.any { it.startsWith("WS queue send chars=") })
@@ -592,7 +595,7 @@ class HermesWsClientTest {
         assertEquals(0, mockWebServer.requestCount)
         val socket = mockk<WebSocket>(relaxed = true)
         val listener = diagnosticListener(socket)
-        listener.onOpen(socket, mockk(relaxed = true))
+        openLegacySocket(listener, socket)
         verify(exactly = 0) { socket.send(any<String>()) }
     }
 
@@ -646,7 +649,7 @@ class HermesWsClientTest {
         verify(exactly = 0) { socket.send(any<String>()) }
         every { socket.send(any<String>()) } returns false
         assertTrue(HermesWsClient.requestVault(scope, "vault.add", params).isCancelled)
-        listener.onOpen(socket, mockk(relaxed = true))
+        openLegacySocket(listener, socket)
         verify(exactly = 1) { socket.send(any<String>()) }
     }
 
@@ -745,7 +748,7 @@ class HermesWsClientTest {
         val rejected = HermesWsClient.writeScoped(scope, WsMethods.PROMPT_SUBMIT, params)
         assertFalse(rejected.accepted)
         assertTrue(rejected.response.isCancelled)
-        listener.onOpen(socket, mockk(relaxed = true))
+        openLegacySocket(listener, socket)
         verify(exactly = 1) { socket.send(any<String>()) }
     }
 
@@ -801,7 +804,7 @@ class HermesWsClientTest {
                 )
                 submissions.take(index).forEach { assertFalse(it.response.isCompleted) }
             }
-            listener.onOpen(socket, mockk(relaxed = true))
+            openLegacySocket(listener, socket)
             verify(exactly = 4) { socket.send(any<String>()) }
             assertEquals(0, mockWebServer.requestCount)
         }
@@ -851,7 +854,7 @@ class HermesWsClientTest {
                 )
                 results.take(index).forEach { assertFalse(it.isCompleted) }
             }
-            listener.onOpen(socket, mockk(relaxed = true))
+            openLegacySocket(listener, socket)
             verify(exactly = 2) { socket.send(any<String>()) }
             assertEquals(0, mockWebServer.requestCount)
         }
@@ -882,7 +885,7 @@ class HermesWsClientTest {
             }
             results.forEach { assertEquals(SubmissionResult.Unknown, withTimeout(5000) { it.await() }) }
             activeProfile.value = scope.serverProfileId
-            listener.onOpen(socket, mockk(relaxed = true))
+            openLegacySocket(listener, socket)
             verify(exactly = 2) { socket.send(any<String>()) }
             assertEquals(0, mockWebServer.requestCount)
         }
@@ -919,7 +922,7 @@ class HermesWsClientTest {
                 )
                 assertTrue(unacknowledged.response.isCancelled)
             }
-            listener.onOpen(socket, mockk(relaxed = true))
+            openLegacySocket(listener, socket)
             verify(exactly = 4) { socket.send(any<String>()) }
             assertEquals(0, mockWebServer.requestCount)
         }
@@ -1198,7 +1201,7 @@ class HermesWsClientTest {
             } catch (e: HermesWsClient.HermesRpcException) {
                 assertEquals(-1, e.code)
             }
-            listener.onOpen(socket, mockk(relaxed = true))
+            openLegacySocket(listener, socket)
             verify(exactly = 1) { socket.send(any<String>()) }
         }
 
@@ -1437,7 +1440,7 @@ class HermesWsClientTest {
                 ?.content,
         )
         assertEquals(kotlinx.serialization.json.JsonNull, sent.single()["params"]!!.jsonObject["answer"])
-        listener.onOpen(socket, mockk(relaxed = true))
+        openLegacySocket(listener, socket)
         assertEquals("Accepted clarify answer is never replayed", 1, sent.size)
     }
 
@@ -2176,6 +2179,219 @@ class HermesWsClientTest {
             )
         }
 
+    private fun adoptConnectionScope(scope: ConnectionScope) {
+        fun field(name: String) = HermesWsClient::class.java.getDeclaredField(name).apply { isAccessible = true }
+
+        @Suppress("UNCHECKED_CAST")
+        val scopeFlow = field("_connectionScope").get(HermesWsClient) as MutableStateFlow<ConnectionScope?>
+        scopeFlow.value = scope
+        field("connectionBaseUrl").set(HermesWsClient, AuthManager.getBaseUrl())
+    }
+
+    private fun openLegacySocket(
+        listener: WebSocketListener,
+        socket: WebSocket,
+        response: okhttp3.Response = mockk(relaxed = true),
+    ) {
+        listener.onOpen(socket, response)
+        // These synthetic sockets deliberately omit gateway.ready. Await the
+        // same legacy fallback as real sockets before checking queued writes.
+        val ready = listener.javaClass.getDeclaredField("readyJob").apply { isAccessible = true }
+        val timeout = ready.get(listener) as? kotlinx.coroutines.Job
+        runBlocking { withTimeout(5_000L) { timeout?.join() } }
+    }
+
+    @Test
+    fun foldedHelloReplaysBeforeBufferedFramesAndKeepsProfileOffTheTopLevel() =
+        runBlocking {
+            val socket = mockk<WebSocket>(relaxed = true)
+            every { AuthManager.getSelectedProfileId() } returns null
+            every { AuthManager.activeProfileId } returns MutableStateFlow("research")
+            val listener = diagnosticListener(socket, profile = "research")
+            val sent =
+                kotlinx.coroutines.channels.Channel<kotlinx.serialization.json.JsonObject>(
+                    kotlinx.coroutines.channels.Channel.UNLIMITED,
+                )
+            every { socket.send(any<String>()) } answers {
+                sent.trySend(Json.parseToJsonElement(firstArg<String>()).jsonObject)
+                true
+            }
+            HermesWsClient.setSeqWatermark("session", 3)
+            val replayed =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000L) {
+                        HermesWsClient.events
+                            .filterIsInstance<WsEvent.MessageToken>()
+                            .take(2)
+                            .toList()
+                    }
+                }
+            listener.onOpen(socket, mockk(relaxed = true))
+            listener.onMessage(
+                socket,
+                """{"method":"event","params":{"type":"gateway.ready","payload":{"resumed_handshake":true,"session_authority":true}}}""",
+            )
+            val hello = withTimeout(5_000L) { sent.receive() }
+            assertEquals("client.hello", hello["method"]?.jsonPrimitive?.content)
+            val params = hello["params"]!!.jsonObject
+            assertFalse("profile" in params)
+            assertEquals(
+                "research",
+                params["session_profiles"]
+                    ?.jsonObject
+                    ?.get("session")
+                    ?.jsonPrimitive
+                    ?.content,
+            )
+            assertEquals(
+                "3",
+                params["watermarks"]
+                    ?.jsonObject
+                    ?.get("session")
+                    ?.jsonPrimitive
+                    ?.content,
+            )
+            assertEquals(
+                "true",
+                params["capabilities"]
+                    ?.jsonObject
+                    ?.get("server_requests")
+                    ?.jsonPrimitive
+                    ?.content,
+            )
+            listener.onMessage(
+                socket,
+                """{"method":"event","params":{"type":"message.delta","session_id":"session","seq":5,"payload":{"text":"live"}}}""",
+            )
+            listener.onMessage(
+                socket,
+                """
+                {"id":${hello["id"]},"result":{"capabilities_result":{"server_requests":true},
+                 "per_session_replay":[{"session_id":"session","latest_seq":4,"events":[
+                 {"type":"message.delta","session_id":"session","seq":4,"payload":{"text":"replayed"}}]}],"open_requests":[]}}
+                """.trimIndent(),
+            )
+            assertEquals(listOf("replayed", "live"), replayed.await().map { it.token })
+            assertEquals(5, HermesWsClient.getSeqWatermarks()["session"])
+        }
+
+    @Test
+    fun canonicalRequestsUseSubmissionAndGenerationFences() =
+        runBlocking {
+            val socket = mockk<WebSocket>(relaxed = true)
+            every { AuthManager.getSelectedProfileId() } returns null
+            every { AuthManager.activeProfileId } returns MutableStateFlow(null)
+            val listener = diagnosticListener(socket)
+            val sent = mutableListOf<kotlinx.serialization.json.JsonObject>()
+            every { socket.send(any<String>()) } answers {
+                sent.add(Json.parseToJsonElement(firstArg<String>()).jsonObject)
+                true
+            }
+            listener.onMessage(
+                socket,
+                """{"method":"event","params":{"type":"gateway.ready","payload":{"session_authority":true}}}""",
+            )
+            val scope = checkNotNull(HermesWsClient.connectionScope.value)
+            val create =
+                HermesWsClient.send(
+                    WsMethods.SESSION_CREATE,
+                    mapOf("source" to WsMethods.CLIENT_SESSION_SOURCE),
+                )
+            assertEquals(
+                "gui",
+                sent
+                    .last()["params"]
+                    ?.jsonObject
+                    ?.get("source")
+                    ?.jsonPrimitive
+                    ?.content,
+            )
+            listener.onMessage(
+                socket,
+                """{"id":"$create","result":{"session_id":"runtime","execution_generation":3,"revision":5}}""",
+            )
+            val submit =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    DashboardRpcTransport().submitPrompt(scope, SessionRef("runtime"), "synthetic")
+                }
+            val prompt = sent.last()
+            assertEquals(WsMethods.PROMPT_SUBMIT, prompt["method"]?.jsonPrimitive?.content)
+            assertFalse(
+                prompt["params"]
+                    ?.jsonObject
+                    ?.get("submission_id")
+                    ?.jsonPrimitive
+                    ?.content
+                    .isNullOrBlank(),
+            )
+            listener.onMessage(
+                socket,
+                """{"id":${prompt["id"]},"result":{"status":"started","ref":{"session_id":"runtime"},"execution_generation":4}}""",
+            )
+            assertEquals(PromptAcceptance.STREAMING, (submit.await() as? SubmissionResult.Confirmed)?.value)
+            HermesWsClient.send(WsMethods.SESSION_INTERRUPT, mapOf("session_id" to "runtime"))
+            assertEquals(
+                "4",
+                sent
+                    .last()["params"]
+                    ?.jsonObject
+                    ?.get("execution_generation")
+                    ?.jsonPrimitive
+                    ?.content,
+            )
+            assertFalse("hold_queue" in sent.last()["params"]!!.jsonObject)
+        }
+
+    @Test
+    fun refusedHelloUsesLegacyCapabilitiesAndReplayOnTheSameSocket() =
+        runBlocking {
+            val socket = mockk<WebSocket>(relaxed = true)
+            every { AuthManager.getSelectedProfileId() } returns null
+            every { AuthManager.activeProfileId } returns MutableStateFlow(null)
+            val listener = diagnosticListener(socket)
+            val sent =
+                kotlinx.coroutines.channels.Channel<kotlinx.serialization.json.JsonObject>(
+                    kotlinx.coroutines.channels.Channel.UNLIMITED,
+                )
+            every { socket.send(any<String>()) } answers {
+                sent.trySend(Json.parseToJsonElement(firstArg<String>()).jsonObject)
+                true
+            }
+            HermesWsClient.setSeqWatermark("session", 3)
+            listener.onOpen(socket, mockk(relaxed = true))
+            listener.onMessage(
+                socket,
+                """{"method":"event","params":{"type":"gateway.ready","payload":{"resumed_handshake":true,"session_authority":true}}}""",
+            )
+            val hello = withTimeout(5_000L) { sent.receive() }
+            assertEquals("client.hello", hello["method"]?.jsonPrimitive?.content)
+            listener.onMessage(socket, """{"id":${hello["id"]},"error":{"code":-32601,"message":"missing"}}""")
+            val fallback =
+                withTimeout(5_000L) {
+                    generateSequence { sent.tryReceive().getOrNull() }.toMutableList().apply {
+                        while (none { it["method"]?.jsonPrimitive?.content == "session.events.since" }) {
+                            add(
+                                sent.receive(),
+                            )
+                        }
+                    }
+                }
+            val methods = fallback.map { it["method"]?.jsonPrimitive?.content }
+            assertTrue(methods.indexOf("client.capabilities") in 0 until methods.indexOf("session.events.since"))
+            val replay = fallback.single { it["method"]?.jsonPrimitive?.content == "session.events.since" }
+            assertEquals(
+                "3",
+                replay["params"]
+                    ?.jsonObject
+                    ?.get("last_seen")
+                    ?.jsonPrimitive
+                    ?.content,
+            )
+            listener.onMessage(socket, """{"id":${replay["id"]},"result":{"events":[]}}""")
+            verify(exactly = 0) { socket.cancel() }
+            assertEquals(0, mockWebServer.requestCount)
+        }
+
     private fun diagnosticListener(
         socket: WebSocket,
         profile: String? = null,
@@ -2403,7 +2619,7 @@ class HermesWsClientTest {
                 generation.get(),
                 ConnectionScope("synthetic", null, null, "test", generation.get()),
             ) as WebSocketListener
-        replacementListener.onOpen(replacementSocket, mockk(relaxed = true))
+        openLegacySocket(replacementListener, replacementSocket)
 
         assertEquals(1, replacementOpens)
         assertTrue(queue.isEmpty())
@@ -2634,12 +2850,10 @@ class HermesWsClientTest {
         val listenerClass = Class.forName("com.m57.hermescontrol.data.ws.HermesWsClient\$WsListenerImpl")
         val constructor = listenerClass.declaredConstructors.single()
         constructor.isAccessible = true
-        val listener =
-            constructor.newInstance(
-                1,
-                ConnectionScope("synthetic", null, null, "test", 1),
-            ) as WebSocketListener
-        listener.onOpen(pressuredSocket, mockk(relaxed = true))
+        val scope = ConnectionScope("synthetic", null, null, "test", 1)
+        adoptConnectionScope(scope)
+        val listener = constructor.newInstance(1, scope) as WebSocketListener
+        openLegacySocket(listener, pressuredSocket)
 
         assertFalse(HermesWsClient.isConnected)
         assertEquals(1, queue.size)
@@ -2682,15 +2896,13 @@ class HermesWsClientTest {
                 1,
                 ConnectionScope("synthetic", null, null, "test", 1),
             ) as WebSocketListener
-        val currentListener =
-            constructor.newInstance(
-                2,
-                ConnectionScope("synthetic", null, null, "test", 2),
-            ) as WebSocketListener
+        val currentScope = ConnectionScope("synthetic", null, null, "test", 2)
+        adoptConnectionScope(currentScope)
+        val currentListener = constructor.newInstance(2, currentScope) as WebSocketListener
         val response = mockk<okhttp3.Response>(relaxed = true)
 
         staleListener.onOpen(staleSocket, response)
-        currentListener.onOpen(currentSocket, response)
+        openLegacySocket(currentListener, currentSocket, response)
 
         io.mockk.verify(exactly = 0) { staleSocket.send(any<String>()) }
         io.mockk.verify(exactly = 1) { currentSocket.send(any<String>()) }
@@ -3089,6 +3301,11 @@ class HermesWsClientTest {
         )
         HermesWsClient.connect()
         assertTrue(connectedLatch.await(5, TimeUnit.SECONDS))
+        runBlocking {
+            withTimeout(5_000L) {
+                HermesWsClient.connectionStatus.first { it == ConnectionStatus.CONNECTED }
+            }
+        }
         ActiveSessionHolder.setScoped(
             "runtime-session",
             "stored-session",

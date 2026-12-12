@@ -78,8 +78,14 @@ internal fun reasoningLabelRes(level: String?): Int =
     reasoningLevels.firstOrNull { it.first == (level ?: "medium") }?.second ?: R.string.chat_reasoning_medium
 
 /** Levels offered for the current model; "none" is dropped when the model always reasons (issue #946). */
-internal fun availableReasoningLevels(canDisableReasoning: Boolean?): List<Pair<String, Int>> =
-    if (canDisableReasoning == false) reasoningLevels.filterNot { it.first == "none" } else reasoningLevels
+internal fun availableReasoningLevels(
+    canDisableReasoning: Boolean?,
+    advertisedEfforts: List<String>? = null,
+): List<Pair<String, Int>> {
+    val advertised = advertisedEfforts.orEmpty().map { it.trim().lowercase() }.toSet()
+    val known = reasoningLevels.filter { it.first in advertised }.ifEmpty { reasoningLevels }
+    return known.filterNot { (level, _) -> level == "none" && canDisableReasoning == false }
+}
 
 /** `openai-codex/gpt-6.1-sol` → `gpt-6.1-sol`: the provider prefix is noise in a one-line label. */
 fun friendlyModelName(model: String?): String? = model?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
@@ -170,10 +176,12 @@ fun ComposerOptionsRow(
 fun ReasoningLevelPanel(
     reasoningLevel: String?,
     canDisableReasoning: Boolean?,
+    advertisedReasoningEfforts: List<String>? = null,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val levels = availableReasoningLevels(canDisableReasoning)
+    val levels = availableReasoningLevels(canDisableReasoning, advertisedReasoningEfforts)
+    if (levels.isEmpty()) return
     val committed = levels.indexOfFirst { it.first == (reasoningLevel ?: "medium") }.coerceAtLeast(0)
     var preview by remember(levels, committed) { mutableIntStateOf(committed) }
     val levelLabel = stringResource(levels[preview].second)
@@ -243,7 +251,8 @@ private fun SteppedSlider(
             .fillMaxWidth()
             .height(thumb)
             .semantics {
-                progressBarRangeInfo = ProgressBarRangeInfo(selected.toFloat(), 0f..(count - 1).toFloat(), count - 2)
+                progressBarRangeInfo =
+                    ProgressBarRangeInfo(selected.toFloat(), 0f..(count - 1).toFloat(), (count - 2).coerceAtLeast(0))
                 setProgress { select(it.roundToInt()) }
             }.onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false

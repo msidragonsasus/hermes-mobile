@@ -26,6 +26,7 @@ data class ModelCapabilities(
     val fast: Boolean? = null,
     val reasoning: Boolean? = null,
     val can_disable_reasoning: Boolean? = null,
+    val reasoning_efforts: List<String>? = null,
 )
 
 @Serializable

@@ -14,4 +14,13 @@ class ReasoningLevelsTest {
         all.forEach { (level, label) -> assertEquals(label, reasoningLabelRes(level)) }
         assertEquals(R.string.chat_reasoning_medium, reasoningLabelRes(null))
     }
+
+    @Test
+    fun advertisedEffortsLimitTheSliderAndLegacyGatewaysKeepTheirLadder() {
+        assertEquals(
+            listOf("low", "high"),
+            availableReasoningLevels(false, listOf("HIGH", " low ", "none", "unknown")).map { it.first },
+        )
+        assertEquals(availableReasoningLevels(false), availableReasoningLevels(false, listOf("unknown")))
+    }
 }

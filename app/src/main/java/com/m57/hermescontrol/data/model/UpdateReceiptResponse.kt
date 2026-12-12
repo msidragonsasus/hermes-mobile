@@ -74,6 +74,8 @@ data class UpdateReceiptFleetEntry(
 @Serializable
 data class UpdateReceiptSummary(
     val outcome: String? = null,
+    @kotlinx.serialization.SerialName("action_id")
+    val actionId: String? = null,
     val preSha: String? = null,
     val postSha: String? = null,
     val postVersion: String? = null,

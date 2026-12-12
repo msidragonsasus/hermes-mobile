@@ -183,6 +183,7 @@ fun ChatInputBar(
     onModelTap: () -> Unit = {},
     onReasoningTap: (String?) -> Unit = {},
     canDisableReasoning: Boolean? = null,
+    advertisedReasoningEfforts: List<String>? = null,
     supportsReasoning: Boolean? = null,
     responseStatusUnknown: Boolean = false,
     attachmentsEnabled: Boolean = true,
@@ -275,6 +276,7 @@ fun ChatInputBar(
                         ReasoningLevelPanel(
                             reasoningLevel = reasoningLevel,
                             canDisableReasoning = canDisableReasoning,
+                            advertisedReasoningEfforts = advertisedReasoningEfforts,
                             onSelect = onReasoningTap,
                             modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                         )
@@ -285,13 +287,12 @@ fun ChatInputBar(
             // TUI-only commands that don't function on mobile (issue #574).
             // Single source of truth: CommandBlocklist.UNSUPPORTED, which is
             // also enforced at dispatch time (issue #576, deliverable #3).
-            val hiddenSlashDisplay = CommandBlocklist.UNSUPPORTED
             val commandNames =
-                (
-                    commandCatalog.pairs.map { it[0] } +
-                        listOf("/btw", "/queue", "/fork", "/model", "/new", "/stop")
-                ).distinct()
-                    .filter { it.lowercase() !in hiddenSlashDisplay }
+                CommandBlocklist
+                    .visibleCommands(
+                        commandCatalog.pairs.map { it[0] } +
+                            listOf("/btw", "/queue", "/fork", "/model", "/new", "/stop"),
+                    ).distinct()
 
             androidx.compose.animation.AnimatedVisibility(
                 visible =

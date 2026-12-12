@@ -83,8 +83,31 @@ object CommandBlocklist {
      * Matches on the exact command name (the token before the first space),
      * so "/reload" is blocked while "/reload-mcp" (a supported command) is not.
      */
+    fun visibleCommands(commands: List<String>): List<String> =
+        commands
+            .flatMap { command ->
+                if (command.equals(
+                        "/reload",
+                        ignoreCase = true,
+                    )
+                ) {
+                    listOf("/reload mcp", "/reload skills")
+                } else {
+                    listOf(command)
+                }
+            }.filterNot(::contains)
+
     fun contains(command: String): Boolean {
-        val name = command.split(" ", limit = 2)[0].lowercase()
-        return name in UNSUPPORTED
+        val parts = command.trim().lowercase().split(Regex("\\s+"))
+        if (parts[0] == "/reload") {
+            return parts !in
+                listOf(
+                    listOf("/reload", "mcp"),
+                    listOf("/reload", "mcp", "now"),
+                    listOf("/reload", "mcp", "always"),
+                    listOf("/reload", "skills"),
+                )
+        }
+        return parts[0] in UNSUPPORTED
     }
 }
