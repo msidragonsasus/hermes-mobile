@@ -326,22 +326,7 @@ class SystemViewModel(
      * status log until it exits (success/failure + tail shown to the user).
      */
     fun applyUpdate() {
-        actionProgress.open()
-        viewModelScope.launch {
-            val result =
-                withContext(Dispatchers.IO) {
-                    safeApiCall { ApiClient.hermesApi.updateHermes() }
-                }
-            when (result) {
-                is NetworkResult.Success -> {
-                    actionProgress.markUpdateStarted(result.data)
-                }
-
-                is NetworkResult.Failure -> {
-                    actionProgress.fail("Failed to start update: ${result.error.message}")
-                }
-            }
-        }
+        actionProgress.startUpdate()
     }
 
     fun openUpdateConfirm() {

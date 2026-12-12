@@ -1,5 +1,6 @@
 package com.m57.hermescontrol.ui.common
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -19,6 +21,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,7 +36,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.m57.hermescontrol.NavigationController
 import com.m57.hermescontrol.R
+import com.m57.hermescontrol.data.model.UpdateActiveWork
 import com.m57.hermescontrol.theme.LocalHermesStatusColors
 import com.m57.hermescontrol.theme.LocalSpacing
 
@@ -50,17 +56,25 @@ import com.m57.hermescontrol.theme.LocalSpacing
  * @param title short human title for the action being tracked, e.g.
  *   "Software update".
  * @param onDismiss optional override; defaults to [ActionProgressController.dismiss].
+ * @param onOpenSession opens a chat listed as active update work; defaults to
+ *   the shared chat navigation and closes the dialog (the update keeps running).
  */
 @Composable
 fun ActionProgressDialog(
     controller: ActionProgressController,
     title: String,
     onDismiss: (() -> Unit)? = null,
+    onOpenSession: ((UpdateActiveWork) -> Unit)? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     if (!state.visible) return
 
     val dismiss = onDismiss ?: controller::dismiss
+    val openSession =
+        onOpenSession ?: { work: UpdateActiveWork ->
+            work.session_id?.let { NavigationController.openChatSession(it, profileName = work.profile) }
+            dismiss()
+        }
     val spacing = LocalSpacing.current
     val statusColors = LocalHermesStatusColors.current
 
@@ -84,6 +98,15 @@ fun ActionProgressDialog(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
+                            )
+                        }
+
+                        ActionProgressPhase.CONFIRMING -> {
+                            Icon(
+                                Icons.Filled.Warning,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = statusColors.warning,
                             )
                         }
 
@@ -115,6 +138,10 @@ fun ActionProgressDialog(
                             when (state.phase) {
                                 ActionProgressPhase.STARTING -> {
                                     stringResource(R.string.action_progress_starting)
+                                }
+
+                                ActionProgressPhase.CONFIRMING -> {
+                                    stringResource(R.string.update_active_work_title)
                                 }
 
                                 ActionProgressPhase.RUNNING -> {
@@ -152,6 +179,18 @@ fun ActionProgressDialog(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
+                }
+
+                if (state.phase == ActionProgressPhase.CONFIRMING) {
+                    Text(
+                        text = stringResource(R.string.update_active_work_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+
+                // Work holding the update: preflight list, then the live drain list.
+                if (state.activeWork.isNotEmpty() && !state.phase.isTerminal()) {
+                    ActiveWorkList(state.activeWork, openSession)
                 }
 
                 // Live log tail (newest lines; backend returns the last `lines=N`)
@@ -219,9 +258,87 @@ fun ActionProgressDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = dismiss, shapes = ButtonDefaults.shapes()) {
-                Text(stringResource(R.string.action_done))
+            if (state.phase == ActionProgressPhase.CONFIRMING) {
+                TextButton(onClick = controller::confirmUpdate, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(R.string.update_anyway))
+                }
+            } else {
+                TextButton(onClick = dismiss, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(R.string.action_done))
+                }
+            }
+        },
+        dismissButton = {
+            when {
+                state.phase == ActionProgressPhase.CONFIRMING -> {
+                    TextButton(onClick = dismiss, shapes = ButtonDefaults.shapes()) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                }
+
+                state.canCancel -> {
+                    TextButton(onClick = controller::cancelUpdate, shapes = ButtonDefaults.shapes()) {
+                        Text(stringResource(R.string.update_cancel_action), color = statusColors.error)
+                    }
+                }
             }
         },
     )
 }
+
+@Composable
+private fun ActiveWorkList(
+    work: List<UpdateActiveWork>,
+    onOpenSession: (UpdateActiveWork) -> Unit,
+) {
+    val openChatLabel = stringResource(R.string.update_work_open_chat)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 240.dp)
+                .verticalScroll(rememberScrollState()),
+    ) {
+        work.forEach { item ->
+            val kindLabel = stringResource(item.kindLabelRes())
+            val details =
+                listOfNotNull(
+                    kindLabel.takeIf { item.title != null },
+                    item.current_tool?.takeIf { it.isNotBlank() },
+                    item.elapsed_s?.let { stringResource(R.string.update_work_elapsed_min, (it / 60).toInt()) },
+                    stringResource(R.string.update_work_waiting_for_user).takeIf { item.waiting_for_user == true },
+                ).joinToString(" · ")
+            val canOpen = !item.session_id.isNullOrBlank()
+            ListItem(
+                headlineContent = {
+                    Text(
+                        text = item.title?.takeIf { it.isNotBlank() } ?: kindLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                    )
+                },
+                supportingContent =
+                    details.takeIf { it.isNotEmpty() }?.let {
+                        { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    },
+                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                modifier =
+                    if (canOpen) {
+                        Modifier.clickable(onClickLabel = openChatLabel) { onOpenSession(item) }
+                    } else {
+                        Modifier
+                    },
+            )
+        }
+    }
+}
+
+private fun UpdateActiveWork.kindLabelRes(): Int =
+    when (kind) {
+        "chat", "managed" -> R.string.update_work_kind_chat
+        "delegation" -> R.string.update_work_kind_delegation
+        "process" -> R.string.update_work_kind_process
+        "cron" -> R.string.update_work_kind_cron
+        "side_agent" -> R.string.update_work_kind_side_agent
+        else -> R.string.update_work_kind_other
+    }

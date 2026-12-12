@@ -2,6 +2,10 @@ package com.m57.hermescontrol.ui.common
 
 import com.m57.hermescontrol.data.model.ActionResponse
 import com.m57.hermescontrol.data.model.ActionStatusResponse
+import com.m57.hermescontrol.data.model.UpdateActiveWork
+import com.m57.hermescontrol.data.model.UpdateActiveWorkResponse
+import com.m57.hermescontrol.data.model.UpdateCancelRequest
+import com.m57.hermescontrol.data.model.UpdateCancelResponse
 import com.m57.hermescontrol.data.remote.ApiClient
 import com.m57.hermescontrol.data.remote.NetworkResult
 import com.m57.hermescontrol.data.remote.safeApiCall
@@ -19,6 +23,9 @@ import kotlinx.coroutines.launch
 enum class ActionProgressPhase {
     /** The trigger request is in flight (dialog shown, nothing to poll yet). */
     STARTING,
+
+    /** Update preflight found active work; waiting for the user to proceed or back out. */
+    CONFIRMING,
 
     /** The action is running; the controller is polling its status log. */
     RUNNING,
@@ -51,6 +58,10 @@ data class ActionProgressState(
      */
     val trailingLines: List<String> = emptyList(),
     val actionId: String? = null,
+    /** Work holding the update (preflight result, then the live drain list). */
+    val activeWork: List<UpdateActiveWork> = emptyList(),
+    /** The server says the running update can still be cancelled safely. */
+    val canCancel: Boolean = false,
 )
 
 /**
@@ -79,6 +90,15 @@ class ActionProgressController(
     private val statusRequest: suspend (String) -> NetworkResult<ActionStatusResponse> = { name ->
         safeApiCall { ApiClient.hermesApi.getActionStatus(name) }
     },
+    private val activeWorkRequest: suspend () -> NetworkResult<UpdateActiveWorkResponse> = {
+        safeApiCall(retries = 0) { ApiClient.hermesApi.getUpdateActiveWork() }
+    },
+    private val updateRequest: suspend () -> NetworkResult<ActionResponse> = {
+        safeApiCall { ApiClient.hermesApi.updateHermes() }
+    },
+    private val cancelRequest: suspend (String?) -> NetworkResult<UpdateCancelResponse> = { actionId ->
+        safeApiCall(retries = 0) { ApiClient.hermesApi.cancelHermesUpdate(UpdateCancelRequest(actionId)) }
+    },
 ) {
     private val _state = MutableStateFlow(ActionProgressState())
     val state: StateFlow<ActionProgressState> = _state.asStateFlow()
@@ -89,6 +109,66 @@ class ActionProgressController(
     fun open() {
         pollJob?.cancel()
         _state.value = ActionProgressState(visible = true)
+    }
+
+    /**
+     * Shared `hermes update` entry point for every surface (System screen,
+     * `/update`). Asks the server which work would hold the update first; when
+     * something is running the dialog lists it and waits for [confirmUpdate].
+     * Older servers without the preflight route (or any preflight failure)
+     * start the update directly, as before — the server still drains safely.
+     */
+    fun startUpdate() {
+        open()
+        pollJob =
+            scope.launch {
+                val work = (activeWorkRequest() as? NetworkResult.Success)?.data?.active_work.orEmpty()
+                if (work.isNotEmpty()) {
+                    _state.update { it.copy(phase = ActionProgressPhase.CONFIRMING, activeWork = work) }
+                } else {
+                    triggerUpdate()
+                }
+            }
+    }
+
+    /** The user chose to update despite the active work listed by [startUpdate]. */
+    fun confirmUpdate() {
+        if (_state.value.phase != ActionProgressPhase.CONFIRMING) return
+        pollJob?.cancel()
+        _state.update { it.copy(phase = ActionProgressPhase.STARTING) }
+        pollJob = scope.launch { triggerUpdate() }
+    }
+
+    private suspend fun triggerUpdate() {
+        when (val result = updateRequest()) {
+            is NetworkResult.Success -> markUpdateStarted(result.data)
+            is NetworkResult.Failure -> fail("Failed to start update: ${result.error.message}")
+        }
+    }
+
+    /**
+     * Ask the server to cancel the running update while it is still safe
+     * (waiting for idle work). Polling continues and settles on the
+     * cancelled/unknown outcome the server reports; a refusal (e.g. the
+     * update already began changing files) is shown as an error line.
+     */
+    fun cancelUpdate() {
+        val current = _state.value
+        if (!current.canCancel) return
+        _state.update { it.copy(canCancel = false, error = null) }
+        scope.launch {
+            when (val result = cancelRequest(current.actionId)) {
+                is NetworkResult.Success -> {
+                    _state.update {
+                        if (it.phase.isTerminal()) it else it.copy(phase = ActionProgressPhase.CANCELLING)
+                    }
+                }
+
+                is NetworkResult.Failure -> {
+                    _state.update { it.copy(error = result.error.message) }
+                }
+            }
+        }
     }
 
     /**
@@ -153,6 +233,8 @@ class ActionProgressController(
                                 it.copy(
                                     lines = status.lines ?: it.lines,
                                     exitCode = status.exit_code,
+                                    activeWork = if (done) emptyList() else status.active_work.orEmpty(),
+                                    canCancel = !done && status.can_cancel == true && status.cancelling != true,
                                     phase =
                                         when {
                                             status.cancelling == true -> ActionProgressPhase.CANCELLING
@@ -224,3 +306,9 @@ class ActionProgressController(
         private const val MAX_CONSECUTIVE_FAILURES = 5
     }
 }
+
+internal fun ActionProgressPhase.isTerminal(): Boolean =
+    this == ActionProgressPhase.SUCCEEDED ||
+        this == ActionProgressPhase.FAILED ||
+        this == ActionProgressPhase.CANCELLED ||
+        this == ActionProgressPhase.UNKNOWN

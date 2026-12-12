@@ -37,6 +37,19 @@
     <string name="action_progress_succeeded">Completed</string>
     <string name="action_progress_failed">Failed</string>
     <string name="action_progress_failed_exit">Failed (exit %1$d)</string>
+    <string name="update_active_work_title">Work in progress</string>
+    <string name="update_active_work_body">These are still running. The update waits for them to finish before restarting Hermes.</string>
+    <string name="update_anyway">Update anyway</string>
+    <string name="update_cancel_action">Cancel update</string>
+    <string name="update_work_kind_chat">Chat</string>
+    <string name="update_work_kind_delegation">Subagent</string>
+    <string name="update_work_kind_process">Background process</string>
+    <string name="update_work_kind_cron">Scheduled job</string>
+    <string name="update_work_kind_side_agent">Side agent</string>
+    <string name="update_work_kind_other">Work</string>
+    <string name="update_work_waiting_for_user">Waiting for your reply</string>
+    <string name="update_work_elapsed_min">%1$d min</string>
+    <string name="update_work_open_chat">Open chat</string>
     <string name="action_delete">Delete</string>
 
     <!-- Content Descriptions -->

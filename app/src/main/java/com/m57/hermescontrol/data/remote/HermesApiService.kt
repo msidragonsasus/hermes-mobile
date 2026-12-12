@@ -139,6 +139,9 @@ import com.m57.hermescontrol.data.model.ToolsetPostSetupResponse
 import com.m57.hermescontrol.data.model.ToolsetProviderSelectRequest
 import com.m57.hermescontrol.data.model.ToolsetProviderSelectResponse
 import com.m57.hermescontrol.data.model.ToolsetToggleRequest
+import com.m57.hermescontrol.data.model.UpdateActiveWorkResponse
+import com.m57.hermescontrol.data.model.UpdateCancelRequest
+import com.m57.hermescontrol.data.model.UpdateCancelResponse
 import com.m57.hermescontrol.data.model.UpdateCheckResponse
 import com.m57.hermescontrol.data.model.UpdateCronJobRequest
 import com.m57.hermescontrol.data.model.UpdateProfileDescriptionRequest
@@ -192,8 +195,10 @@ interface HermesApiService {
     ): com.m57.hermescontrol.home.TodayPlan
 
     // Retrofit requires @Path before @Query; the public calls keep the profile-first convention.
-    suspend fun todayTaskSource(profile: String, id: String): com.m57.hermescontrol.home.TodayTaskSourceResponse =
-        todayTaskSourceById(id, profile)
+    suspend fun todayTaskSource(
+        profile: String,
+        id: String,
+    ): com.m57.hermescontrol.home.TodayTaskSourceResponse = todayTaskSourceById(id, profile)
 
     @GET("api/plugins/today_home/tasks/{id}/source")
     suspend fun todayTaskSourceById(
@@ -202,7 +207,9 @@ interface HermesApiService {
     ): com.m57.hermescontrol.home.TodayTaskSourceResponse
 
     @GET("api/plugins/today_home/manaba/status")
-    suspend fun manabaStatus(@Query("profile") profile: String): com.m57.hermescontrol.home.ManabaStatusResponse
+    suspend fun manabaStatus(
+        @Query("profile") profile: String,
+    ): com.m57.hermescontrol.home.ManabaStatusResponse
 
     @POST("api/plugins/today_home/manaba/session")
     suspend fun saveManabaSession(
@@ -211,7 +218,9 @@ interface HermesApiService {
     ): com.m57.hermescontrol.home.ManabaSessionResponse
 
     @DELETE("api/plugins/today_home/manaba/session")
-    suspend fun deleteManabaSession(@Query("profile") profile: String): com.m57.hermescontrol.home.ManabaSessionResponse
+    suspend fun deleteManabaSession(
+        @Query("profile") profile: String,
+    ): com.m57.hermescontrol.home.ManabaSessionResponse
 
     @POST("api/plugins/today_home/manaba/credentials")
     suspend fun saveManabaCredentials(
@@ -220,10 +229,14 @@ interface HermesApiService {
     ): com.m57.hermescontrol.home.ManabaSessionResponse
 
     @POST("api/plugins/today_home/manaba/login")
-    suspend fun loginManaba(@Query("profile") profile: String): com.m57.hermescontrol.home.ManabaSessionResponse
+    suspend fun loginManaba(
+        @Query("profile") profile: String,
+    ): com.m57.hermescontrol.home.ManabaSessionResponse
 
     @DELETE("api/plugins/today_home/manaba/credentials")
-    suspend fun deleteManabaCredentials(@Query("profile") profile: String): com.m57.hermescontrol.home.ManabaSessionResponse
+    suspend fun deleteManabaCredentials(
+        @Query("profile") profile: String,
+    ): com.m57.hermescontrol.home.ManabaSessionResponse
 
     @GET("api/plugins/today_home/settings")
     suspend fun todaySettings(
@@ -307,7 +320,8 @@ interface HermesApiService {
         @Query("profile") profile: String,
         @Path("id") id: String,
         @Body request: com.m57.hermescontrol.calendar.CalendarPushGoogleRequest =
-            com.m57.hermescontrol.calendar.CalendarPushGoogleRequest(),
+            com.m57.hermescontrol.calendar
+                .CalendarPushGoogleRequest(),
     ): com.m57.hermescontrol.calendar.CalendarPushGoogleResponse
 
     @GET("api/plugins/hermes_calendar/workplaces")
@@ -319,7 +333,8 @@ interface HermesApiService {
     suspend fun createCalendarWorkplace(
         profile: String,
         request: com.m57.hermescontrol.calendar.WorkplaceRequest,
-    ): com.m57.hermescontrol.calendar.WorkplaceResponse = createCalendarWorkplacePayload(profile, request.wirePayload(OkHttpProvider.json))
+    ): com.m57.hermescontrol.calendar.WorkplaceResponse =
+        createCalendarWorkplacePayload(profile, request.wirePayload(OkHttpProvider.json))
 
     @POST("api/plugins/hermes_calendar/workplaces")
     suspend fun createCalendarWorkplacePayload(
@@ -331,7 +346,8 @@ interface HermesApiService {
         profile: String,
         id: String,
         request: com.m57.hermescontrol.calendar.WorkplaceRequest,
-    ): com.m57.hermescontrol.calendar.WorkplaceResponse = updateCalendarWorkplaceById(id, profile, request.wirePayload(OkHttpProvider.json))
+    ): com.m57.hermescontrol.calendar.WorkplaceResponse =
+        updateCalendarWorkplaceById(id, profile, request.wirePayload(OkHttpProvider.json))
 
     @PUT("api/plugins/hermes_calendar/workplaces/{id}")
     suspend fun updateCalendarWorkplaceById(
@@ -1501,6 +1517,15 @@ interface HermesApiService {
 
     @POST("api/hermes/update")
     suspend fun updateHermes(): Response<ActionResponse>
+
+    // Hermes Agent v1: work that would hold an in-place update (404 on older servers).
+    @GET("api/hermes/update/active-work")
+    suspend fun getUpdateActiveWork(): Response<UpdateActiveWorkResponse>
+
+    @POST("api/hermes/update/cancel")
+    suspend fun cancelHermesUpdate(
+        @Body body: UpdateCancelRequest,
+    ): Response<UpdateCancelResponse>
 
     // ── Admin: Hermes update receipt (issue #958) ──
     // Returns the durable record of the last `hermes update` run. 404 when no

@@ -37,8 +37,8 @@ android {
         targetSdk = 37
         // Version overrides passed from CI via -PversionName / -PversionCode
         // Falls back to defaults for local development.
-        versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 1203
-        versionName = (project.findProperty("versionName") as? String) ?: "1.0.144"
+        versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 1204
+        versionName = (project.findProperty("versionName") as? String) ?: "1.0.145"
 
         // Embed git commit SHA for the About card in Settings
         val gitSha =

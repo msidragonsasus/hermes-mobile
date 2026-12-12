@@ -2,6 +2,9 @@ package com.m57.hermescontrol.ui.common
 
 import com.m57.hermescontrol.data.model.ActionResponse
 import com.m57.hermescontrol.data.model.ActionStatusResponse
+import com.m57.hermescontrol.data.model.UpdateActiveWork
+import com.m57.hermescontrol.data.model.UpdateActiveWorkResponse
+import com.m57.hermescontrol.data.model.UpdateCancelResponse
 import com.m57.hermescontrol.data.remote.ApiClient
 import com.m57.hermescontrol.data.remote.HermesApiService
 import io.mockk.coEvery
@@ -256,6 +259,106 @@ class ActionProgressControllerTest {
             controller.state.value.trailingLines
                 .isEmpty(),
         )
+    }
+
+    @Test
+    fun `update preflight lists active work and waits for confirmation`() {
+        val work = UpdateActiveWork(kind = "chat", session_id = "s1", profile = "default", title = "Draft")
+        coEvery { mockApi.getUpdateActiveWork() } returns Response.success(UpdateActiveWorkResponse(listOf(work), 1))
+        coEvery { mockApi.updateHermes() } returns
+            Response.success(ActionResponse(ok = true, name = "hermes-update", action_id = "a1"))
+        val controller = controller()
+
+        controller.startUpdate()
+        scope.runCurrent()
+        assertEquals(ActionProgressPhase.CONFIRMING, controller.state.value.phase)
+        assertEquals(listOf(work), controller.state.value.activeWork)
+        io.mockk.coVerify(exactly = 0) { mockApi.updateHermes() }
+
+        controller.confirmUpdate()
+        scope.runCurrent()
+        assertEquals(ActionProgressPhase.RUNNING, controller.state.value.phase)
+        assertEquals("a1", controller.state.value.actionId)
+    }
+
+    @Test
+    fun `update starts directly when preflight is empty or unsupported`() {
+        coEvery { mockApi.getUpdateActiveWork() } returns Response.error(404, "missing".toResponseBody())
+        coEvery { mockApi.updateHermes() } returns
+            Response.success(ActionResponse(ok = true, name = "hermes-update", action_id = "a2"))
+        val controller = controller()
+
+        controller.startUpdate()
+        scope.runCurrent()
+        assertEquals(ActionProgressPhase.RUNNING, controller.state.value.phase)
+        assertEquals("a2", controller.state.value.actionId)
+        controller.confirmUpdate() // no-op outside CONFIRMING
+        io.mockk.coVerify(exactly = 1) { mockApi.updateHermes() }
+    }
+
+    @Test
+    fun `cancel is offered only while the server allows it and sends the action id`() {
+        coEvery { mockApi.getActionStatus("hermes-update", actionId = "a3") } returnsMany
+            listOf(
+                Response.success(
+                    ActionStatusResponse(
+                        action_id = "a3",
+                        running = true,
+                        waiting_for_idle = true,
+                        can_cancel = true,
+                        active_work = listOf(UpdateActiveWork(kind = "cron")),
+                    ),
+                ),
+                Response.success(ActionStatusResponse(action_id = "a3", running = false, cancelled = true)),
+            )
+        coEvery { mockApi.cancelHermesUpdate(any()) } returns
+            Response.success(UpdateCancelResponse(ok = true, cancelled = true, pending_exit = true))
+        val controller = controller()
+        controller.open()
+        assertFalse(controller.state.value.canCancel)
+        controller.cancelUpdate() // ignored: nothing cancellable yet
+        io.mockk.coVerify(exactly = 0) { mockApi.cancelHermesUpdate(any()) }
+
+        controller.markUpdateStarted(ActionResponse(ok = true, name = "hermes-update", action_id = "a3"))
+        tick()
+        assertTrue(controller.state.value.canCancel)
+        assertEquals(1, controller.state.value.activeWork.size)
+
+        controller.cancelUpdate()
+        scope.runCurrent()
+        io.mockk.coVerify {
+            mockApi.cancelHermesUpdate(
+                com.m57.hermescontrol.data.model
+                    .UpdateCancelRequest("a3"),
+            )
+        }
+        assertEquals(ActionProgressPhase.CANCELLING, controller.state.value.phase)
+        assertFalse(controller.state.value.canCancel)
+
+        tick()
+        assertEquals(ActionProgressPhase.CANCELLED, controller.state.value.phase)
+        assertTrue(
+            controller.state.value.activeWork
+                .isEmpty(),
+        )
+    }
+
+    @Test
+    fun `refused cancel keeps tracking and shows the reason`() {
+        coEvery { mockApi.getActionStatus("hermes-update", actionId = "a4") } returns
+            Response.success(
+                ActionStatusResponse(action_id = "a4", running = true, waiting_for_idle = true, can_cancel = true),
+            )
+        coEvery { mockApi.cancelHermesUpdate(any()) } returns
+            Response.error(409, "{\"detail\":\"already committed\"}".toResponseBody())
+        val controller = controller()
+        controller.open()
+        controller.markUpdateStarted(ActionResponse(ok = true, name = "hermes-update", action_id = "a4"))
+        tick()
+        controller.cancelUpdate()
+        scope.runCurrent()
+        assertEquals(ActionProgressPhase.WAITING_FOR_IDLE, controller.state.value.phase)
+        assertTrue(controller.state.value.error != null)
     }
 
     @Test

@@ -12,5 +12,8 @@ data class ActionStatusResponse(
     val waiting_for_idle: Boolean? = null,
     val cancelling: Boolean? = null,
     val cancelled: Boolean? = null,
+    val can_cancel: Boolean? = null,
+    val wait_remaining_s: Double? = null,
+    val active_work: List<UpdateActiveWork>? = null,
     val receipt: UpdateReceiptSummary? = null,
 )

@@ -5023,19 +5023,7 @@ class ChatViewModel(
      * the live tail + final state.
      */
     fun applyUpdate() {
-        actionProgress.open()
-        viewModelScope.launch(ioDispatcher) {
-            val result = safeApiCall { ApiClient.hermesApi.updateHermes() }
-            when (result) {
-                is NetworkResult.Success -> {
-                    actionProgress.markUpdateStarted(result.data)
-                }
-
-                is NetworkResult.Failure -> {
-                    actionProgress.fail("Failed to start update: ${result.error.message}")
-                }
-            }
-        }
+        actionProgress.startUpdate()
     }
 
     /**
