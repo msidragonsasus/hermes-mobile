@@ -9,6 +9,7 @@
     <!-- Terminal saved inputs and passwords: Keystore-bound, phone-local only. -->
     <exclude domain="sharedpref" path="hermes_terminal_snippets.xml"/>
     <exclude domain="sharedpref" path="hermes_career_browser_credentials.xml"/>
+    <exclude domain="sharedpref" path="hermes_openresearch_prefs.xml"/>
     <!--
    <include domain="sharedpref" path="."/>
    <exclude domain="sharedpref" path="device.xml"/>

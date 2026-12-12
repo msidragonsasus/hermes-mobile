@@ -8,10 +8,12 @@
         <!-- Terminal saved inputs and passwords: Keystore-bound, phone-local only. -->
         <exclude domain="sharedpref" path="hermes_terminal_snippets.xml"/>
         <exclude domain="sharedpref" path="hermes_career_browser_credentials.xml"/>
+        <exclude domain="sharedpref" path="hermes_openresearch_prefs.xml"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="hermes_terminal_snippets.xml"/>
         <exclude domain="sharedpref" path="hermes_career_browser_credentials.xml"/>
+        <exclude domain="sharedpref" path="hermes_openresearch_prefs.xml"/>
     </device-transfer>
     <!--
     <device-transfer>

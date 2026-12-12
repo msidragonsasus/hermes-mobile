@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.ButtonDefaults
@@ -123,6 +124,16 @@ fun MiniAppsScreen(showExamples: Boolean = false) {
                     ) {
                         com.m57.hermescontrol.NavigationController
                             .navigateTo(com.m57.hermescontrol.calendar.PayrollScreenKey)
+                    }
+                }
+                item(key = "openresearch") {
+                    AppLauncherIcon(
+                        label = stringResource(R.string.apps_openresearch),
+                        icon = Icons.Outlined.Science,
+                        tag = "openresearch",
+                    ) {
+                        com.m57.hermescontrol.NavigationController
+                            .navigateTo(com.m57.hermescontrol.openresearch.OpenResearchScreenKey)
                     }
                 }
             }

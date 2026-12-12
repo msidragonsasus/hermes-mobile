@@ -267,6 +267,8 @@ object ScreenRegistry {
                     .CalendarContribution(),
                 com.m57.hermescontrol.terminal
                     .TerminalContribution(),
+                com.m57.hermescontrol.openresearch
+                    .OpenResearchContribution(),
                 com.m57.hermescontrol.worker
                     .WorkerContribution(),
             ),

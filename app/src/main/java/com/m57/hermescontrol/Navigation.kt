@@ -169,6 +169,10 @@ private fun appEntryProvider(
         com.m57.hermescontrol.terminal
             .TerminalScreen()
     }
+    entry<com.m57.hermescontrol.openresearch.OpenResearchScreenKey> {
+        com.m57.hermescontrol.openresearch
+            .OpenResearchScreen()
+    }
     entry<WorkScreen> {
         com.m57.hermescontrol.worker
             .WorkScreen(onOpenDrawer = openDrawer)
@@ -825,7 +829,8 @@ fun MainNavigation(sessionId: String? = null) {
                 bottomBar = {
                     if (!imeVisible && !managementScope &&
                         currentScreen !is com.m57.hermescontrol.career.CareerMyPageBrowserKey &&
-                        currentScreen !is com.m57.hermescontrol.home.ManabaLoginKey
+                        currentScreen !is com.m57.hermescontrol.home.ManabaLoginKey &&
+                        currentScreen !is com.m57.hermescontrol.openresearch.OpenResearchScreenKey
                     ) {
                         shell?.let {
                             ShellBottomBar(

@@ -225,5 +225,11 @@ class LegacyScreenContribution(
                     com.m57.hermescontrol.PluginAdvancedKey::class,
                     screens.size + 22,
                 ),
+                DestinationMetadata(
+                    "legacy.connector-catalog",
+                    "hermes/connector-catalog",
+                    com.m57.hermescontrol.ConnectorCatalogKey::class,
+                    screens.size + 23,
+                ),
             )
 }
