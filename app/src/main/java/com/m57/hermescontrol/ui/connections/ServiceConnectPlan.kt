@@ -37,6 +37,8 @@ internal sealed interface ServiceConnectPlan {
     /** Nothing the app can start; [reason] says what is missing. */
     data class Unavailable(
         val reason: String,
+        /** Hermes v1 removed the built-in catalog: send the user to the official connector catalog. */
+        val exploreConnectors: Boolean = false,
     ) : ServiceConnectPlan
 }
 
@@ -54,6 +56,7 @@ internal fun serviceConnectPlan(
     catalog: List<McpCatalogEntry>,
     catalogFailed: Boolean = false,
     googleWorkspaceReady: Boolean = false,
+    catalogRemoved: Boolean = false,
 ): ServiceConnectPlan {
     service.oauthServer(servers)?.let { return ServiceConnectPlan.SignIn(it) }
     when (service.accountCapability) {
@@ -78,6 +81,9 @@ internal fun serviceConnectPlan(
         catalog.firstOrNull { service.matches(it) && !it.installed && servers.none { s -> s.name == it.name } }
     if (entry != null) return ServiceConnectPlan.Install(entry, entry.usesOAuth())
     matched.firstOrNull()?.let { return ServiceConnectPlan.ServerManaged(it) }
+    if (catalogRemoved && !catalogFailed) {
+        return ServiceConnectPlan.Unavailable(CATALOG_MOVED_REASON, exploreConnectors = true)
+    }
     return ServiceConnectPlan.Unavailable(
         if (catalogFailed) {
             "接続方法を取得できませんでした。再読込してください。"
@@ -86,3 +92,6 @@ internal fun serviceConnectPlan(
         },
     )
 }
+
+internal const val CATALOG_MOVED_REASON =
+    "このサーバーでは内蔵の接続カタログが廃止されました。「コネクタを探す」から公式コネクタを接続してください。"

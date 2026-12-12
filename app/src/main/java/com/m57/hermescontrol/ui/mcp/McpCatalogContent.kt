@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -15,14 +16,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import com.m57.hermescontrol.ConnectorCatalogKey
+import com.m57.hermescontrol.NavigationController
+import com.m57.hermescontrol.R
 import com.m57.hermescontrol.data.model.McpCatalogEntry
 import com.m57.hermescontrol.theme.LocalSpacing
 import com.m57.hermescontrol.ui.common.CompactListRow
 import com.m57.hermescontrol.ui.common.ErrorState
 import com.m57.hermescontrol.ui.common.HermesTextField
+import com.m57.hermescontrol.ui.connections.CATALOG_MOVED_REASON
 import com.m57.hermescontrol.ui.connections.connectionHost
 import com.m57.hermescontrol.ui.connections.externalServices
 import com.m57.hermescontrol.ui.connections.matches
@@ -46,6 +52,10 @@ internal fun McpCatalogContent(
             ErrorState(message = state.catalogError, onRetry = onRetry)
         }
 
+        entries.isEmpty() && state.catalogRemoved -> {
+            McpCatalogMovedNotice()
+        }
+
         entries.isEmpty() -> {
             Text(
                 "利用できる接続方法がありません。手動設定を開けます。",
@@ -59,6 +69,21 @@ internal fun McpCatalogContent(
                     McpCatalogEntryRow(entry, state, onBeginSetup, onInstall, onUpdateEnv)
                 }
             }
+        }
+    }
+}
+
+/** Hermes v1 removed the built-in MCP catalog; official connectors live in the connector catalog. */
+@Composable
+internal fun McpCatalogMovedNotice() {
+    Column(verticalArrangement = Arrangement.spacedBy(LocalSpacing.current.xs)) {
+        Text(CATALOG_MOVED_REASON, style = MaterialTheme.typography.bodyMedium)
+        TextButton(
+            onClick = { NavigationController.navigateTo(ConnectorCatalogKey) },
+            shapes = ButtonDefaults.shapes(),
+            modifier = Modifier.testTag("connection_catalog_explore"),
+        ) {
+            Text(stringResource(R.string.connectors_explore))
         }
     }
 }

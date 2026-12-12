@@ -229,10 +229,32 @@ class ExternalServicesTest {
         val figma = externalService("figma")!!
         val oauth = McpServer("figma", enabled = true, auth = "oauth", url = "https://mcp.figma.com/mcp")
         assertEquals(ServiceConnectPlan.SignIn(oauth), serviceConnectPlan(figma, listOf(oauth), emptyList()))
-        val entry = com.m57.hermescontrol.data.model.McpCatalogEntry("figma", authType = "oauth")
+        val entry =
+            com.m57.hermescontrol.data.model
+                .McpCatalogEntry("figma", authType = "oauth")
         assertEquals(ServiceConnectPlan.Install(entry, true), serviceConnectPlan(figma, emptyList(), listOf(entry)))
-        assertEquals(ServiceConnectPlan.GoogleAccount, serviceConnectPlan(externalService("gmail")!!, emptyList(), emptyList()))
+        assertEquals(
+            ServiceConnectPlan.GoogleAccount,
+            serviceConnectPlan(externalService("gmail")!!, emptyList(), emptyList()),
+        )
         assertEquals("Figmaに進む", proceedLabel(figma, ServiceConnectPlan.SignIn(oauth)))
         assertNull(proceedLabel(calendar, ServiceConnectPlan.ServerManaged(stdio)))
+    }
+
+    @Test fun removedV1CatalogPointsToOfficialConnectorsWithoutHidingRealPlans() {
+        val figma = externalService("figma")!!
+        val moved = serviceConnectPlan(figma, emptyList(), emptyList(), catalogRemoved = true)
+        assertEquals(ServiceConnectPlan.Unavailable(CATALOG_MOVED_REASON, exploreConnectors = true), moved)
+        assertEquals("コネクタを探す", proceedLabel(figma, moved))
+        // A registered OAuth server still wins over the moved notice.
+        val oauth = McpServer("figma", enabled = true, auth = "oauth", url = "https://mcp.figma.com/mcp")
+        assertEquals(
+            ServiceConnectPlan.SignIn(oauth),
+            serviceConnectPlan(figma, listOf(oauth), emptyList(), catalogRemoved = true),
+        )
+        // A failed catalog read is not evidence the catalog was removed.
+        val failed = serviceConnectPlan(figma, emptyList(), emptyList(), catalogFailed = true, catalogRemoved = true)
+        assertFalse((failed as ServiceConnectPlan.Unavailable).exploreConnectors)
+        assertNull(proceedLabel(figma, failed))
     }
 }

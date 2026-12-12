@@ -184,7 +184,8 @@ internal fun proceedLabel(
         is ServiceConnectPlan.Hosted -> "${service.name}に進む"
         is ServiceConnectPlan.SignIn -> service.authSuite?.proceedLabel ?: "${service.name}に進む"
         is ServiceConnectPlan.Install -> "${service.name}に進む"
-        is ServiceConnectPlan.ServerManaged, is ServiceConnectPlan.Unavailable -> null
+        is ServiceConnectPlan.Unavailable -> if (plan.exploreConnectors) "コネクタを探す" else null
+        is ServiceConnectPlan.ServerManaged -> null
     }
 
 internal fun oauthConnectLabel(

@@ -162,6 +162,7 @@ private fun ExternalServiceManagementScreen(
                 mcpState.catalogEntries,
                 catalogFailed = mcpState.catalogError != null,
                 googleWorkspaceReady = workspaceState?.canConnect() == true,
+                catalogRemoved = mcpState.catalogRemoved,
             )
         }
     val plan =
@@ -333,6 +334,14 @@ private fun ExternalServiceManagementScreen(
                     is ServiceConnectPlan.Install -> {
                         if (plan.signInAfter) pendingSignIn = plan.entry.name
                         mcp.installCatalogEntry(plan.entry)
+                    }
+
+                    is ServiceConnectPlan.Unavailable -> {
+                        sheetOpen = false
+                        if (plan.exploreConnectors) {
+                            com.m57.hermescontrol.NavigationController
+                                .navigateTo(com.m57.hermescontrol.ConnectorCatalogKey)
+                        }
                     }
 
                     else -> {

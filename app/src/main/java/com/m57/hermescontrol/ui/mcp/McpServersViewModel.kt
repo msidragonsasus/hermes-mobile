@@ -19,6 +19,7 @@ import com.m57.hermescontrol.ui.common.ActionProgressController
 import com.m57.hermescontrol.ui.common.ActionProgressPhase
 import com.m57.hermescontrol.ui.common.ToastHost
 import com.m57.hermescontrol.ui.common.safeLaunchLoad
+import com.m57.hermescontrol.ui.connections.CATALOG_MOVED_REASON
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +70,8 @@ data class McpServersUiState(
     val catalogEntries: List<McpCatalogEntry> = emptyList(),
     val catalogLoading: Boolean = false,
     val catalogError: String? = null,
+    /** Hermes v1 removed the built-in catalog (empty list / install 410); official connectors replace it. */
+    val catalogRemoved: Boolean = false,
     val installingCatalogEntry: String? = null,
     val catalogInstallEnv: Map<String, String> = emptyMap(),
     val catalogSetupEntry: String? = null,
@@ -571,6 +574,7 @@ class McpServersViewModel(
                         it.copy(
                             catalogLoading = false,
                             catalogEntries = result.data.entries,
+                            catalogRemoved = result.data.entries.isEmpty(),
                         )
                     }
                 }
@@ -641,6 +645,19 @@ class McpServersViewModel(
                     val result = safeApiCall(retries = 0) { api.installMcpCatalogEntry(request, profile) }
                     currentCoroutineContext().ensureActive()
                     if (scope != requestScope()) return@launch
+                    if (result is NetworkResult.Failure && result.error is NetworkError.Http &&
+                        result.error.code == 410
+                    ) {
+                        _uiState.update {
+                            it.copy(
+                                unconfirmedCatalogEntries = it.unconfirmedCatalogEntries - entry.name,
+                                catalogEntries = emptyList(),
+                                catalogRemoved = true,
+                                toastMessage = CATALOG_MOVED_REASON,
+                            )
+                        }
+                        return@launch
+                    }
                     if (result !is NetworkResult.Success || !result.data.ok) {
                         if (result is NetworkResult.Failure && result.error is NetworkError.Http &&
                             result.error.code in 400..499

@@ -989,6 +989,18 @@ private fun CatalogSection(
     filteredCatalog: List<McpCatalogEntry>,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    // Probe once so a v1 server's removed (empty) catalog is replaced up front.
+    LaunchedEffect(Unit) {
+        if (state.catalogEntries.isEmpty() && !state.catalogRemoved) viewModel.loadCatalog()
+    }
+    if (state.catalogRemoved && state.catalogEntries.isEmpty()) {
+        SectionHeader(
+            title = stringResource(R.string.connectors_official),
+            contentPadding = InListSectionHeaderPadding,
+        )
+        McpCatalogMovedNotice()
+        return
+    }
     SectionHeader(
         title = stringResource(R.string.mcp_servers_section_catalog),
         contentPadding = InListSectionHeaderPadding,
