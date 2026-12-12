@@ -45,6 +45,8 @@ class AuthLoginViewModelTest {
         every { android.util.Log.d(any(), any()) } returns 0
 
         every { app.getString(R.string.auth_login_error_unreachable) } returns "Dashboard unreachable"
+        every { app.getString(R.string.cf_access_error_incomplete) } returns "Both CF fields required"
+        every { app.getString(R.string.cf_access_error_https_required) } returns "HTTPS required for CF Access"
 
         viewModel = AuthLoginViewModel(app)
     }
@@ -73,6 +75,19 @@ class AuthLoginViewModelTest {
         assertEquals(ServerEndpoint.CLEARTEXT_WARNING, state.transportWarning)
         assertNull(state.errorMessage)
         assertNull(state.authMode)
+    }
+
+    @Test
+    fun `probe rejects partial cloudflare access credentials and cleartext url`() {
+        viewModel.onBaseUrlChange("https://hermes.example.test/")
+        viewModel.onCfAccessClientIdChange("id-only.access")
+        viewModel.probe()
+        assertEquals("Both CF fields required", viewModel.uiState.value.errorMessage)
+
+        viewModel.onBaseUrlChange("http://hermes.example.test/")
+        viewModel.onCfAccessClientSecretChange("secret-value")
+        viewModel.probe()
+        assertEquals("HTTPS required for CF Access", viewModel.uiState.value.errorMessage)
     }
 
     @Test

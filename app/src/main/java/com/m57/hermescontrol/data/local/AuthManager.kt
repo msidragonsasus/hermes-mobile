@@ -14,6 +14,7 @@ import com.m57.hermescontrol.data.config.resolvedHost
 import com.m57.hermescontrol.data.config.resolvedPort
 import com.m57.hermescontrol.data.model.PinnedModel
 import com.m57.hermescontrol.data.remote.CleartextPolicy
+import com.m57.hermescontrol.data.remote.CloudflareAccessCredentials
 import com.m57.hermescontrol.data.remote.CookieManager
 import com.m57.hermescontrol.data.remote.ServerEndpoint
 import com.m57.hermescontrol.data.session.ActiveSessionHolder
@@ -477,6 +478,58 @@ object AuthManager {
     }
 
     fun getProfileToken(profileId: String): String? = requirePrefs().getString("token_$profileId", null)
+
+    fun getProfileCloudflareAccessCredentials(profileId: String): CloudflareAccessCredentials? {
+        val prefs = prefsOrNull() ?: return null
+        val normalizedId = normalizedProfileId(profileId)
+        return CloudflareAccessCredentials.ofOrNull(
+            prefs.getString(cfClientIdKey(normalizedId), null),
+            prefs.getString(cfClientSecretKey(normalizedId), null),
+        )
+    }
+
+    fun setProfileCloudflareAccessCredentials(
+        profileId: String,
+        credentials: CloudflareAccessCredentials?,
+    ) {
+        val prefs = prefsOrNull() ?: return
+        val normalizedId = normalizedProfileId(profileId)
+        val normalizedCreds = credentials?.takeIf { it.isComplete }
+        val changed = getProfileCloudflareAccessCredentials(normalizedId) != normalizedCreds
+        val selected = normalizedProfileId(getSelectedProfileId())
+        connectionChange(changed && selected == normalizedId) {
+            val editor = prefs.edit()
+            if (normalizedCreds == null) {
+                editor.remove(cfClientIdKey(normalizedId))
+                editor.remove(cfClientSecretKey(normalizedId))
+            } else {
+                editor.putString(cfClientIdKey(normalizedId), normalizedCreds.clientId.trim())
+                editor.putString(cfClientSecretKey(normalizedId), normalizedCreds.clientSecret.trim())
+            }
+            editor.apply()
+        }
+    }
+
+    fun getCloudflareAccessCredentials(): CloudflareAccessCredentials? {
+        val selectedId = normalizedProfileId(runCatching { getSelectedProfileId() }.getOrNull())
+        return getProfileCloudflareAccessCredentials(selectedId)
+    }
+
+    fun setCloudflareAccessCredentials(credentials: CloudflareAccessCredentials?) {
+        val selectedId =
+            getSelectedProfileId() ?: run {
+                ensureDefaultSelected()
+                DEFAULT_PROFILE_ID
+            }
+        setProfileCloudflareAccessCredentials(selectedId, credentials)
+    }
+
+    private fun prefsOrNull(): SharedPreferences? =
+        if (prefsDeferred == null) null else runCatching { requirePrefs() }.getOrNull()
+
+    private fun cfClientIdKey(profileId: String): String = "cf_access_client_id_$profileId"
+
+    private fun cfClientSecretKey(profileId: String): String = "cf_access_client_secret_$profileId"
 
     fun setProfileToken(
         profileId: String,

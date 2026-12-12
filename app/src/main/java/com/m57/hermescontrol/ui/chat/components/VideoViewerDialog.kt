@@ -187,6 +187,10 @@ fun VideoViewerDialog(
                     VideoView(ctx).apply {
                         val uri = Uri.parse(videoUri)
                         val headers = mutableMapOf<String, String>()
+                        headers.putAll(
+                            com.m57.hermescontrol.data.remote
+                                .cloudflareAccessHeadersFor(videoUri),
+                        )
                         val cookieVal =
                             com.m57.hermescontrol.data.remote.CookieManager
                                 .getSessionCookie()

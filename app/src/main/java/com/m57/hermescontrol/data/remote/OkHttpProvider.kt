@@ -33,6 +33,7 @@ object OkHttpProvider {
         OkHttpClient
             .Builder()
             .cookieJar(resolveCookieJar())
+            .addNetworkInterceptor(CloudflareAccessInterceptor())
             .connectionPool(connectionPool)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
@@ -65,6 +66,9 @@ object OkHttpProvider {
         handshakeTimeoutMs: Long = WS_HANDSHAKE_TIMEOUT_MS,
     ): OkHttpClient.Builder =
         builder
+            // OkHttp skips networkInterceptors when forWebSocket=true (RealCall.getResponseWithInterceptorChain),
+            // so WebSocket upgrade handshakes must inject Cloudflare Access headers via an application interceptor.
+            .addInterceptor(CloudflareAccessInterceptor())
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .callTimeout(handshakeTimeoutMs, TimeUnit.MILLISECONDS)
             .pingInterval(30, TimeUnit.SECONDS)

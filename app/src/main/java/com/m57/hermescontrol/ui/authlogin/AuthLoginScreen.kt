@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.m57.hermescontrol.R
+import com.m57.hermescontrol.ui.common.CloudflareAccessFields
 import com.m57.hermescontrol.ui.common.HermesTextField
 
 @Composable
@@ -67,6 +68,10 @@ fun AuthLoginScreen(
         ),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        viewModel.syncFromActiveProfile()
+    }
 
     LaunchedEffect(state.connectionSuccess) {
         if (state.connectionSuccess) {
@@ -163,6 +168,14 @@ fun AuthLoginScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                enabled = state.authMode == null,
+            )
+
+            CloudflareAccessFields(
+                clientId = state.cfAccessClientId,
+                clientSecret = state.cfAccessClientSecret,
+                onClientIdChange = viewModel::onCfAccessClientIdChange,
+                onClientSecretChange = viewModel::onCfAccessClientSecretChange,
                 enabled = state.authMode == null,
             )
 

@@ -12,12 +12,14 @@ import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.data.remote.ApiClient
 import com.m57.hermescontrol.data.remote.AuthPayloads
 import com.m57.hermescontrol.data.remote.CleartextPolicy
+import com.m57.hermescontrol.data.remote.CloudflareAccessCredentials
 import com.m57.hermescontrol.data.remote.CookieManager
 import com.m57.hermescontrol.data.remote.OkHttpProvider
 import com.m57.hermescontrol.data.remote.ServerEndpoint
 import com.m57.hermescontrol.data.remote.await
 import com.m57.hermescontrol.data.remote.isSessionCookie
 import com.m57.hermescontrol.data.remote.safeApiCall
+import com.m57.hermescontrol.data.remote.tagCloudflareAccess
 import com.m57.hermescontrol.data.ws.GatewayWebSocketProbe
 import com.m57.hermescontrol.data.ws.HermesWsClient
 import com.m57.hermescontrol.data.ws.WsTicketResponse
@@ -67,6 +69,8 @@ enum class DashboardAuthMode {
 data class AuthLoginUiState(
     val baseUrl: String = ServerEndpoint.DEFAULT_BASE_URL,
     val transportWarning: String? = null,
+    val cfAccessClientId: String = "",
+    val cfAccessClientSecret: String = "",
     val token: String = "",
     val username: String = "",
     val password: String = "",
@@ -81,10 +85,15 @@ data class AuthLoginUiState(
 class AuthLoginViewModel(
     private val app: Application,
 ) : ViewModel() {
+    private val initialCfCreds =
+        runCatching { AuthManager.getCloudflareAccessCredentials() }.getOrNull()
+
     private val _uiState =
         MutableStateFlow(
             AuthLoginUiState(
                 baseUrl = AuthManager.getBaseUrl(),
+                cfAccessClientId = initialCfCreds?.clientId.orEmpty(),
+                cfAccessClientSecret = initialCfCreds?.clientSecret.orEmpty(),
             ),
         )
     val uiState: StateFlow<AuthLoginUiState> = _uiState.asStateFlow()
@@ -112,6 +121,7 @@ class AuthLoginViewModel(
         val endpoint =
             runCatching { ServerEndpoint.parseForBuild(profile.resolveBaseUrl(AuthManager.getBaseUrl())) }
                 .getOrNull() ?: return
+        val cfAccess = runCatching { AuthManager.getProfileCloudflareAccessCredentials(profileId) }.getOrNull()
         _uiState.update { it.copy(isLoading = true, errorMessage = null, connectionSuccess = false) }
         connectionJob =
             viewModelScope.launch {
@@ -119,10 +129,30 @@ class AuthLoginViewModel(
                     withContext(Dispatchers.IO) {
                         val cookies = CookieManager.cookiesForProfile(profileId, endpoint)
                         if (cookies.isEmpty()) return@withContext false
-                        val ticket = mintTicket(endpoint, isolatedProbeClient(), cookies, profileScopedCookies = true)
-                        ticket != null && GatewayWebSocketProbe.check(endpoint, "ticket", ticket)
+                        val ticket =
+                            mintTicket(
+                                endpoint = endpoint,
+                                client = isolatedProbeClient(),
+                                cookies = cookies,
+                                profileScopedCookies = true,
+                                cloudflareAccess = cfAccess,
+                            )
+                        ticket != null &&
+                            GatewayWebSocketProbe.check(
+                                endpoint = endpoint,
+                                authParameter = "ticket",
+                                credential = ticket,
+                                cloudflareAccess = cfAccess,
+                            )
                     }
-                if (!gated && !GatewayWebSocketProbe.check(endpoint, "token", token)) {
+                if (!gated &&
+                    !GatewayWebSocketProbe.check(
+                        endpoint = endpoint,
+                        authParameter = "token",
+                        credential = token,
+                        cloudflareAccess = cfAccess,
+                    )
+                ) {
                     connectionFailed()
                     return@launch
                 }
@@ -162,10 +192,41 @@ class AuthLoginViewModel(
         _uiState.update { it.copy(baseUrl = trimmed, transportWarning = warning, errorMessage = null, authMode = null) }
     }
 
+    /** Sync URL and Cloudflare Access credentials from the active profile on screen entry. */
+    fun syncFromActiveProfile() {
+        val currentState = _uiState.value
+        if (currentState.isLoading || currentState.probing) return
+        val activeUrl = AuthManager.getBaseUrl()
+        val activeCf = runCatching { AuthManager.getCloudflareAccessCredentials() }.getOrNull()
+        loadLoggedInProfiles()
+        val warning =
+            runCatching {
+                ServerEndpoint.parse(activeUrl, CleartextPolicy.ALLOW_WITH_WARNING).securityWarning
+            }.getOrNull()
+        _uiState.update {
+            it.copy(
+                baseUrl = activeUrl,
+                transportWarning = warning,
+                cfAccessClientId = activeCf?.clientId.orEmpty(),
+                cfAccessClientSecret = activeCf?.clientSecret.orEmpty(),
+                authMode = null,
+                errorMessage = null,
+            )
+        }
+    }
+
     /** Reset ephemeral connection state (called when screen leaves composition). */
     fun clearConnectionState() {
         connectionJob?.cancel()
         _uiState.update { it.copy(connectionSuccess = false, errorMessage = null, isLoading = false) }
+    }
+
+    fun onCfAccessClientIdChange(value: String) {
+        _uiState.update { it.copy(cfAccessClientId = value.trim(), errorMessage = null, authMode = null) }
+    }
+
+    fun onCfAccessClientSecretChange(value: String) {
+        _uiState.update { it.copy(cfAccessClientSecret = value.trim(), errorMessage = null, authMode = null) }
     }
 
     fun onTokenChange(value: String) {
@@ -188,6 +249,20 @@ class AuthLoginViewModel(
      * `auth_providers` (e.g. ["basic"], ["oauth"], []). We map that to a
      * [DashboardAuthMode] instead of sniffing redirects, which is a heuristic.
      */
+    private fun validatedCloudflareAccess(
+        endpoint: ServerEndpoint,
+        state: AuthLoginUiState,
+    ): Pair<CloudflareAccessCredentials?, String?> {
+        if (CloudflareAccessCredentials.isPartial(state.cfAccessClientId, state.cfAccessClientSecret)) {
+            return null to app.getString(R.string.cf_access_error_incomplete)
+        }
+        val creds = CloudflareAccessCredentials.ofOrNull(state.cfAccessClientId, state.cfAccessClientSecret)
+        if (creds != null && !endpoint.baseUrl.isHttps) {
+            return null to app.getString(R.string.cf_access_error_https_required)
+        }
+        return creds to null
+    }
+
     fun probe() {
         val state = _uiState.value
         val endpoint =
@@ -196,13 +271,18 @@ class AuthLoginViewModel(
             _uiState.update { it.copy(errorMessage = app.getString(R.string.connect_error_url_invalid)) }
             return
         }
+        val (cfAccess, cfError) = validatedCloudflareAccess(endpoint, state)
+        if (cfError != null) {
+            _uiState.update { it.copy(errorMessage = cfError) }
+            return
+        }
 
         _uiState.update { it.copy(probing = true, errorMessage = null, authMode = null) }
 
         viewModelScope.launch {
             val result =
                 withContext(Dispatchers.IO) {
-                    probeDashboardInternal(endpoint)
+                    probeDashboardInternal(endpoint, cfAccess)
                 }
             _uiState.update {
                 it.copy(
@@ -261,7 +341,10 @@ class AuthLoginViewModel(
      * is non-null, the session token was found embedded in the dashboard SPA HTML
      * (loopback mode only) and can be auto-populated.
      */
-    private suspend fun probeDashboardInternal(endpoint: ServerEndpoint): ProbeResult? {
+    private suspend fun probeDashboardInternal(
+        endpoint: ServerEndpoint,
+        cloudflareAccess: CloudflareAccessCredentials?,
+    ): ProbeResult? {
         // Step 1: reachability + auth mode from the public status endpoint.
         val statusJson =
             try {
@@ -269,10 +352,14 @@ class AuthLoginViewModel(
                     Request
                         .Builder()
                         .url(endpoint.resolve("api/status").toString())
+                        .tagCloudflareAccess(endpoint.baseUrl, cloudflareAccess)
                         .get()
                         .build()
                 val resp = probeClient.newCall(req).await()
-                if (!resp.isSuccessful) return null
+                if (!resp.isSuccessful) {
+                    Log.w(TAG, "Status probe returned HTTP ${resp.code}")
+                    return null
+                }
                 resp.body.string()
             } catch (e: Exception) {
                 Log.w(TAG, "Status probe failed: ${e.message}")
@@ -302,6 +389,7 @@ class AuthLoginViewModel(
                     Request
                         .Builder()
                         .url(endpoint.resolve("").toString())
+                        .tagCloudflareAccess(endpoint.baseUrl, cloudflareAccess)
                         .get()
                         .build()
                 val spaResp = probeClient.newCall(spaReq).await()
@@ -342,6 +430,12 @@ class AuthLoginViewModel(
             runCatching { ServerEndpoint.parseForBuild(state.baseUrl) }.getOrNull()
                 ?: return
 
+        val (cfAccess, cfError) = validatedCloudflareAccess(endpoint, state)
+        if (cfError != null) {
+            _uiState.update { it.copy(errorMessage = cfError) }
+            return
+        }
+
         _uiState.update { it.copy(isLoading = true, errorMessage = null, connectionSuccess = false) }
 
         connectionJob =
@@ -350,16 +444,16 @@ class AuthLoginViewModel(
                     withContext(Dispatchers.IO) {
                         when (state.authMode) {
                             DashboardAuthMode.TOKEN_ONLY -> {
-                                val token = connectTokenOnly(endpoint, state.token)
+                                val token = connectTokenOnly(endpoint, state.token, cfAccess)
                                 if (token != null) ConnectResult(wsCredential = token) else null
                             }
 
                             DashboardAuthMode.BASIC_AUTH -> {
-                                connectBasicAuth(endpoint, state.username, state.password)
+                                connectBasicAuth(endpoint, state.username, state.password, cfAccess)
                             }
 
                             DashboardAuthMode.ALL -> {
-                                connectBasicAuth(endpoint, state.username, state.password)
+                                connectBasicAuth(endpoint, state.username, state.password, cfAccess)
                             }
 
                             DashboardAuthMode.OAUTH -> {
@@ -377,9 +471,17 @@ class AuthLoginViewModel(
 
                 if (result != null) {
                     val parameter = if (state.authMode == DashboardAuthMode.TOKEN_ONLY) "token" else "ticket"
-                    val ready = GatewayWebSocketProbe.check(endpoint, parameter, result.wsCredential)
+                    val ready =
+                        GatewayWebSocketProbe.check(
+                            endpoint = endpoint,
+                            authParameter = parameter,
+                            credential = result.wsCredential,
+                            cloudflareAccess = cfAccess,
+                        )
                     val current = _uiState.value
                     if (current.baseUrl != state.baseUrl || current.authMode != state.authMode ||
+                        current.cfAccessClientId != state.cfAccessClientId ||
+                        current.cfAccessClientSecret != state.cfAccessClientSecret ||
                         current.token != state.token || current.username != state.username ||
                         current.password != state.password
                     ) {
@@ -391,6 +493,7 @@ class AuthLoginViewModel(
                         return@launch
                     }
                     AuthManager.setBaseUrl(state.baseUrl)
+                    AuthManager.setCloudflareAccessCredentials(cfAccess)
                     if (state.authMode == DashboardAuthMode.TOKEN_ONLY) {
                         // Loopback mode — no session cookie; ensure any stale one
                         // is cleared so the jar only sends the Bearer token.
@@ -417,6 +520,7 @@ class AuthLoginViewModel(
     private suspend fun connectTokenOnly(
         endpoint: ServerEndpoint,
         token: String,
+        cloudflareAccess: CloudflareAccessCredentials?,
     ): String? {
         if (token.isBlank()) {
             _uiState.update {
@@ -425,7 +529,7 @@ class AuthLoginViewModel(
             return null
         }
 
-        val tempApi = ApiClient.createTempService(endpoint.baseUrl.toString(), token)
+        val tempApi = ApiClient.createTempService(endpoint.baseUrl.toString(), token, cloudflareAccess)
         val result = safeApiCall { tempApi.getSessions() }
 
         return when (result) {
@@ -470,6 +574,7 @@ class AuthLoginViewModel(
         endpoint: ServerEndpoint,
         username: String,
         password: String,
+        cloudflareAccess: CloudflareAccessCredentials?,
     ): ConnectResult? {
         if (username.isBlank()) {
             _uiState.update {
@@ -493,6 +598,7 @@ class AuthLoginViewModel(
                 Request
                     .Builder()
                     .url(loginUrl)
+                    .tagCloudflareAccess(endpoint.baseUrl, cloudflareAccess)
                     .header("Content-Type", "application/json")
                     .post(jsonBody.toRequestBody())
                     .build()
@@ -510,7 +616,7 @@ class AuthLoginViewModel(
                     }
                     Cookie.parseAll(loginUrl, response.headers)
                 }
-            val ticket = mintTicket(endpoint, loginClient, cookies)
+            val ticket = mintTicket(endpoint, loginClient, cookies, cloudflareAccess = cloudflareAccess)
             if (ticket == null) {
                 connectionFailed()
                 return null
@@ -538,6 +644,7 @@ class AuthLoginViewModel(
         client: OkHttpClient,
         cookies: List<Cookie>,
         profileScopedCookies: Boolean = false,
+        cloudflareAccess: CloudflareAccessCredentials? = null,
     ): String? {
         val url = endpoint.resolve("api/auth/ws-ticket")
         val header =
@@ -558,6 +665,7 @@ class AuthLoginViewModel(
             Request
                 .Builder()
                 .url(url)
+                .tagCloudflareAccess(endpoint.baseUrl, cloudflareAccess)
                 .header("Cookie", header)
                 .post("{}".toRequestBody())
                 .build()

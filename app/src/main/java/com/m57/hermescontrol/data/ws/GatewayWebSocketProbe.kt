@@ -1,7 +1,9 @@
 package com.m57.hermescontrol.data.ws
 
+import com.m57.hermescontrol.data.remote.CloudflareAccessCredentials
 import com.m57.hermescontrol.data.remote.OkHttpProvider
 import com.m57.hermescontrol.data.remote.ServerEndpoint
+import com.m57.hermescontrol.data.remote.tagCloudflareAccess
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.CookieJar
@@ -26,11 +28,16 @@ internal object GatewayWebSocketProbe {
         authParameter: String,
         credential: String,
         timeoutMs: Long = 10_000,
+        cloudflareAccess: CloudflareAccessCredentials? = null,
     ): Boolean {
         val ready = CompletableDeferred<Boolean>()
         val socket =
             client.newWebSocket(
-                Request.Builder().url(endpoint.webSocketUrl(authParameter, credential)).build(),
+                Request
+                    .Builder()
+                    .url(endpoint.webSocketUrl(authParameter, credential))
+                    .tagCloudflareAccess(endpoint.baseUrl, cloudflareAccess)
+                    .build(),
                 object : WebSocketListener() {
                     override fun onMessage(
                         webSocket: WebSocket,

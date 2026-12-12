@@ -945,6 +945,12 @@
     <string name="auth_login_oauth_coming_soon">このダッシュボードはOAuth（Nous Portal）でログインします。Hermes Mobileでは今後対応予定です。</string>
     <string name="auth_login_existing_profiles_title">ログイン済みの接続先を使う:</string>
     <string name="auth_login_use_profile">%1$s で入る</string>
+    <string name="cf_access_section_toggle">Cloudflare Access（任意）</string>
+    <string name="cf_access_client_id_label">CF-Access-Client-Id</string>
+    <string name="cf_access_client_secret_label">CF-Access-Client-Secret</string>
+    <string name="cf_access_https_only_hint">このサーバーへのHTTPS接続時のみ送信されます。</string>
+    <string name="cf_access_error_incomplete">Client IDとClient Secretは両方入力するか、両方空にしてください。</string>
+    <string name="cf_access_error_https_required">Cloudflare AccessのService Tokenには https:// のURLが必要です。</string>
     <string name="landing_title">Hermes Mobile</string>
     <string name="landing_subtitle">Hermes Agentの操作パネル</string>
     <string name="landing_action_auth_login">ログイン</string>

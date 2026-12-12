@@ -8,6 +8,7 @@ import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.data.local.CredentialTransportState
 import com.m57.hermescontrol.data.remote.ApiClient
 import com.m57.hermescontrol.data.remote.CleartextPolicy
+import com.m57.hermescontrol.data.remote.CloudflareAccessCredentials
 import com.m57.hermescontrol.data.remote.NetworkResult
 import com.m57.hermescontrol.data.remote.ServerEndpoint
 import com.m57.hermescontrol.data.remote.safeApiCall
@@ -61,6 +62,8 @@ data class SettingsUiState(
     val dialogProfileName: String = "",
     val dialogProfileBaseUrl: String = ServerEndpoint.DEFAULT_BASE_URL,
     val dialogProfileToken: String = "",
+    val dialogProfileCfClientId: String = "",
+    val dialogProfileCfClientSecret: String = "",
     val dialogProfileError: String? = null,
     // Delete confirmation
     val showDeleteConfirm: Boolean = false,
@@ -224,6 +227,7 @@ class SettingsViewModel(
         val updatedProfiles = AuthManager.getConnectionProfiles().filter { it.id != profileId }
         AuthManager.saveConnectionProfiles(updatedProfiles)
         AuthManager.setProfileToken(profileId, null)
+        AuthManager.setProfileCloudflareAccessCredentials(profileId, null)
         // Never leave selection null (issue #478): if the deleted profile was selected,
         // fall back to the default profile instead of clearing selection.
         val reselectDefault =
@@ -257,6 +261,8 @@ class SettingsViewModel(
                 dialogProfileName = "",
                 dialogProfileBaseUrl = ServerEndpoint.DEFAULT_BASE_URL,
                 dialogProfileToken = "",
+                dialogProfileCfClientId = "",
+                dialogProfileCfClientSecret = "",
                 dialogProfileError = null,
             )
         }
@@ -265,6 +271,7 @@ class SettingsViewModel(
     fun openEditProfile(profileId: String) {
         val profile = AuthManager.getConnectionProfiles().firstOrNull { it.id == profileId } ?: return
         val token = AuthManager.getProfileToken(profileId) ?: ""
+        val cfAccess = AuthManager.getProfileCloudflareAccessCredentials(profileId)
         _uiState.update {
             it.copy(
                 showProfileDialog = true,
@@ -272,6 +279,8 @@ class SettingsViewModel(
                 dialogProfileName = profile.name,
                 dialogProfileBaseUrl = profile.resolveBaseUrl(AuthManager.getBaseUrl()),
                 dialogProfileToken = token,
+                dialogProfileCfClientId = cfAccess?.clientId.orEmpty(),
+                dialogProfileCfClientSecret = cfAccess?.clientSecret.orEmpty(),
                 dialogProfileError = null,
             )
         }
@@ -285,17 +294,60 @@ class SettingsViewModel(
         _uiState.update { it.copy(dialogProfileName = value) }
     }
 
+    private fun validateDialogProfile(
+        baseUrl: String,
+        cfClientId: String,
+        cfClientSecret: String,
+    ): String? {
+        val endpoint =
+            runCatching {
+                ServerEndpoint.parse(baseUrl, CleartextPolicy.ALLOW_WITH_WARNING)
+            }.getOrElse { return it.message }
+        if (CloudflareAccessCredentials.isPartial(cfClientId, cfClientSecret)) {
+            return "Client IDとClient Secretは両方入力するか、両方空にしてください。"
+        }
+        val cfCreds = CloudflareAccessCredentials.ofOrNull(cfClientId, cfClientSecret)
+        if (cfCreds != null && !endpoint.baseUrl.isHttps) {
+            return "Cloudflare AccessのService Tokenには https:// のURLが必要です。"
+        }
+        return null
+    }
+
     fun onDialogProfileBaseUrlChange(value: String) {
         val trimmed = value.trim()
-        val error =
-            runCatching {
-                ServerEndpoint.parse(trimmed, CleartextPolicy.ALLOW_WITH_WARNING)
-            }.exceptionOrNull()?.message
-        _uiState.update { it.copy(dialogProfileBaseUrl = trimmed, dialogProfileError = error) }
+        _uiState.update {
+            it.copy(
+                dialogProfileBaseUrl = trimmed,
+                dialogProfileError =
+                    validateDialogProfile(trimmed, it.dialogProfileCfClientId, it.dialogProfileCfClientSecret),
+            )
+        }
     }
 
     fun onDialogProfileTokenChange(value: String) {
         _uiState.update { it.copy(dialogProfileToken = value.trim()) }
+    }
+
+    fun onDialogProfileCfClientIdChange(value: String) {
+        val trimmed = value.trim()
+        _uiState.update {
+            it.copy(
+                dialogProfileCfClientId = trimmed,
+                dialogProfileError =
+                    validateDialogProfile(it.dialogProfileBaseUrl, trimmed, it.dialogProfileCfClientSecret),
+            )
+        }
+    }
+
+    fun onDialogProfileCfClientSecretChange(value: String) {
+        val trimmed = value.trim()
+        _uiState.update {
+            it.copy(
+                dialogProfileCfClientSecret = trimmed,
+                dialogProfileError =
+                    validateDialogProfile(it.dialogProfileBaseUrl, it.dialogProfileCfClientId, trimmed),
+            )
+        }
     }
 
     fun saveProfileFromDialog() {
@@ -304,11 +356,19 @@ class SettingsViewModel(
         val baseUrl = state.dialogProfileBaseUrl.trim()
 
         if (name.isBlank()) return
+        val validationError =
+            validateDialogProfile(baseUrl, state.dialogProfileCfClientId, state.dialogProfileCfClientSecret)
+        if (validationError != null) {
+            _uiState.update { it.copy(dialogProfileError = validationError) }
+            return
+        }
         val normalized =
             runCatching {
                 ServerEndpoint.parse(baseUrl, CleartextPolicy.ALLOW_WITH_WARNING).baseUrl.toString()
             }.getOrNull() ?: return
         val token = state.dialogProfileToken
+        val cfAccess =
+            CloudflareAccessCredentials.ofOrNull(state.dialogProfileCfClientId, state.dialogProfileCfClientSecret)
 
         val profiles = AuthManager.getConnectionProfiles().toMutableList()
         val editingId = state.editingProfileId
@@ -318,10 +378,14 @@ class SettingsViewModel(
             val index = profiles.indexOfFirst { it.id == editingId }
             if (index == -1) return
             val oldToken = AuthManager.getProfileToken(editingId)
+            val oldCfAccess = AuthManager.getProfileCloudflareAccessCredentials(editingId)
             profiles[index] = profiles[index].copy(name = name, baseUrl = normalized)
             AuthManager.saveConnectionProfiles(profiles)
             if (token != oldToken) {
                 AuthManager.setProfileToken(editingId, token)
+            }
+            if (cfAccess != oldCfAccess) {
+                AuthManager.setProfileCloudflareAccessCredentials(editingId, cfAccess)
             }
         } else {
             // Add new profile
@@ -333,6 +397,9 @@ class SettingsViewModel(
             profiles.add(newProfile)
             AuthManager.saveConnectionProfiles(profiles)
             AuthManager.setProfileToken(newProfile.id, "")
+            if (cfAccess != null) {
+                AuthManager.setProfileCloudflareAccessCredentials(newProfile.id, cfAccess)
+            }
             AuthManager.setSelectedProfileId(newProfile.id)
             _uiState.update { it.copy(navigateToLogin = true) }
         }

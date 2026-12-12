@@ -3,15 +3,15 @@ package com.m57.hermescontrol.ui.settings.components
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -19,6 +19,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.m57.hermescontrol.R
+import com.m57.hermescontrol.ui.common.CloudflareAccessFields
 import com.m57.hermescontrol.ui.common.HermesTextField
 
 @Composable
@@ -27,10 +28,14 @@ internal fun ProfileEditorDialog(
     name: String,
     baseUrl: String,
     token: String,
+    cfClientId: String,
+    cfClientSecret: String,
     error: String?,
     onNameChange: (String) -> Unit,
     onBaseUrlChange: (String) -> Unit,
     onTokenChange: (String) -> Unit,
+    onCfClientIdChange: (String) -> Unit,
+    onCfClientSecretChange: (String) -> Unit,
     onSave: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -45,7 +50,10 @@ internal fun ProfileEditorDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 HermesTextField(
                     value = name,
                     onValueChange = onNameChange,
@@ -85,6 +93,12 @@ internal fun ProfileEditorDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                CloudflareAccessFields(
+                    clientId = cfClientId,
+                    clientSecret = cfClientSecret,
+                    onClientIdChange = onCfClientIdChange,
+                    onClientSecretChange = onCfClientSecretChange,
+                )
             }
         },
         confirmButton = {

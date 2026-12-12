@@ -1084,6 +1084,12 @@
     <string name="auth_login_oauth_coming_soon">This dashboard uses OAuth (Nous Portal) login, which is coming soon to Hermes Mobile.</string>
     <string name="auth_login_existing_profiles_title">Use existing logged-in profile:</string>
     <string name="auth_login_use_profile">Enter as %1$s</string>
+    <string name="cf_access_section_toggle">Cloudflare Access (optional)</string>
+    <string name="cf_access_client_id_label">CF-Access-Client-Id</string>
+    <string name="cf_access_client_secret_label">CF-Access-Client-Secret</string>
+    <string name="cf_access_https_only_hint">Sent only over HTTPS to this server.</string>
+    <string name="cf_access_error_incomplete">Enter both Client ID and Client Secret, or leave both empty.</string>
+    <string name="cf_access_error_https_required">Cloudflare Access Service Token requires an https:// URL.</string>
 
     <!-- Landing Screen -->
     <string name="landing_title">Hermes Mobile</string>

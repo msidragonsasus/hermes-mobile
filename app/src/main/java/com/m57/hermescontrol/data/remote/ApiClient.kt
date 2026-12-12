@@ -60,21 +60,20 @@ object ApiClient {
     fun createTempService(
         baseUrl: String,
         token: String,
+        cloudflareAccess: CloudflareAccessCredentials? = null,
     ): HermesApiService {
         val endpoint = ServerEndpoint.parseForBuild(baseUrl)
         val tempAuthInterceptor =
             Interceptor { chain ->
-                val request =
-                    if (token.isNotBlank()) {
-                        chain
-                            .request()
-                            .newBuilder()
-                            .addHeader("Authorization", "Bearer $token")
-                            .build()
-                    } else {
-                        chain.request()
-                    }
-                chain.proceed(request)
+                val builder =
+                    chain
+                        .request()
+                        .newBuilder()
+                        .tagCloudflareAccess(endpoint.baseUrl, cloudflareAccess)
+                if (token.isNotBlank()) {
+                    builder.addHeader("Authorization", "Bearer $token")
+                }
+                chain.proceed(builder.build())
             }
 
         val tempOkHttp =
