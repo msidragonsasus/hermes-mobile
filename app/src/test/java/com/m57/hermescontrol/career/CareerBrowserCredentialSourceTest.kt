@@ -12,6 +12,7 @@ import io.mockk.unmockkObject
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -21,6 +22,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -32,6 +34,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.Executors
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CareerBrowserCredentialSourceTest {
@@ -64,7 +67,7 @@ class CareerBrowserCredentialSourceTest {
         Dispatchers.resetMain()
     }
 
-    private fun source() = CareerBrowserCredentialSource(careerScope()) { client }
+    private fun source() = CareerBrowserCredentialSource(careerScope(), ioDispatcher = dispatcher) { client }
 
     private fun grant(
         expiresIn: Int = 60,
@@ -428,6 +431,57 @@ class CareerBrowserCredentialSourceTest {
             CareerBrowserLease.cancel(second)
             CareerBrowserLease.release(first)
             CareerBrowserLease.release(second)
+        }
+    }
+
+    @Test
+    fun httpsRequestAndSocketEvictionRunOnIoDispatcherNotCallerThread() {
+        val ioExecutor =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "career-cred-io-test")
+            }
+        val ioDisp = ioExecutor.asCoroutineDispatcher()
+        val evictionThreads = mutableListOf<String>()
+        val pool = mockk<ConnectionPool>(relaxed = true)
+        every { pool.evictAll() } answers {
+            // Strip the " @coroutine#N" suffix added in coroutine debug mode.
+            evictionThreads += Thread.currentThread().name.substringBefore(" @")
+        }
+        val customClient = mockk<OkHttpClient>(relaxed = true)
+        val customCall = mockk<Call>(relaxed = true)
+        val capturedRequest = slot<Request>()
+        every { customClient.connectionPool } returns pool
+        every { customClient.newCall(capture(capturedRequest)) } returns customCall
+        every { customCall.enqueue(any()) } answers {
+            val cb = firstArg<Callback>()
+            val body =
+                """{"company_id":"dummy-company","profile":"default","connection_version":1,
+                "url":"https://portal.example.test/company/login","login_id":"dummy-readable-id"}"""
+            cb.onResponse(
+                customCall,
+                Response
+                    .Builder()
+                    .request(capturedRequest.captured)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody())
+                    .build(),
+            )
+        }
+        try {
+            val callerThread = Thread.currentThread().name
+            val login =
+                kotlinx.coroutines.runBlocking {
+                    CareerBrowserCredentialSource(careerScope(), ioDispatcher = ioDisp) { customClient }
+                        .savedLoginId("dummy-company", 1, policy)
+                }
+            assertEquals("dummy-readable-id", login)
+            assertEquals(listOf("career-cred-io-test"), evictionThreads)
+            assertFalse(evictionThreads.contains(callerThread))
+        } finally {
+            ioDisp.close()
+            ioExecutor.shutdownNow()
         }
     }
 }

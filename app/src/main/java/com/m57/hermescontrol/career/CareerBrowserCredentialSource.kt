@@ -2,10 +2,18 @@ package com.m57.hermescontrol.career
 
 import com.m57.hermescontrol.data.local.AppScope
 import com.m57.hermescontrol.data.local.AuthManager
+import com.m57.hermescontrol.data.remote.CloudflareAccessInterceptor
 import com.m57.hermescontrol.data.remote.CookieManager
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -36,7 +44,7 @@ internal enum class CareerBrowserCredentialFailure(
     TRUSTED_TRANSPORT_REJECTED("HermesサーバーがHTTP接続での自動入力を拒否しました。サーバー側の就活コーチを更新してください。"),
     SERVER_HTTPS_REQUIRED("HermesサーバーがHTTPS接続として確認できないため、自動入力を拒否しました。サーバーのHTTPS・プロキシ設定を確認してください。"),
     TLS_FAILED("Hermesの安全な接続を確認できません。証明書と接続設定を確認してください。"),
-    SESSION_REQUIRED("Hermesへのログイン状態を確認し、マイページを確認してください。"),
+    SESSION_REQUIRED("Hermesへのログインを確認できません。接続設定から再ログインしてください。"),
     SCOPE_CHANGED("接続先またはプロフィールが変わりました。マイページを確認してください。"),
     DISABLED("サーバー側の自動入力が無効です。管理者に有効化の状況を確認してください。"),
     UNSUPPORTED_ENDPOINT("接続先が自動入力APIに対応していません。サーバーの対応版と接続先を確認してください。"),
@@ -53,6 +61,7 @@ internal enum class CareerBrowserCredentialFailure(
 internal class CareerBrowserCredentialSource(
     private val scope: String = careerScope(),
     trustedTailnetEndpoint: String? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clientFactory: (() -> OkHttpClient)? = null,
 ) {
     @Volatile
@@ -107,6 +116,7 @@ internal class CareerBrowserCredentialSource(
                 .retryOnConnectionFailure(false)
                 .callTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
+                .addNetworkInterceptor(CloudflareAccessInterceptor())
         if (tailnetTrust.enabled) {
             // An OS/system HTTP proxy is not part of the approved direct Tailnet route.
             builder.proxy(Proxy.NO_PROXY)
@@ -243,85 +253,94 @@ internal class CareerBrowserCredentialSource(
         path: String,
         body: JsonObject,
         decode: (Response) -> T?,
-    ): T? {
-        val url = base?.credentialRequestUrl(path) ?: return null
-        if (!validScope()) return fail(CareerBrowserCredentialFailure.SCOPE_CHANGED)
-        if (tailnetTrust.enabled && !tailnetTrust.allowsRequest(url)) {
-            return fail(CareerBrowserCredentialFailure.TRUSTED_TRANSPORT_REJECTED)
-        }
-        val client = clientFactory?.invoke() ?: newClient()
-        if (client.followRedirects || client.followSslRedirects) {
-            client.connectionPool.evictAll()
-            client.dispatcher.executorService.shutdown()
-            return fail(CareerBrowserCredentialFailure.REQUEST_REJECTED)
-        }
-        val call =
-            client.newCall(
-                Request
-                    .Builder()
-                    .url(url)
-                    .header("Cache-Control", "no-store")
-                    .header("X-Hermes-Browser-Consent", "once")
-                    .post(body.toString().toRequestBody("application/json".toMediaType()))
-                    .build(),
-            )
-        try {
-            return suspendCancellableCoroutine<T?> { continuation ->
-                continuation.invokeOnCancellation { call.cancel() }
-                call.enqueue(
-                    object : Callback {
-                        override fun onFailure(
-                            call: Call,
-                            e: IOException,
-                        ) {
-                            if (!continuation.isActive) return
-                            lastFailure =
-                                if (e is SSLException) {
-                                    CareerBrowserCredentialFailure.TLS_FAILED
-                                } else {
-                                    CareerBrowserCredentialFailure.NETWORK_FAILED
-                                }
-                            continuation.resume(null) { _, _, _ -> }
-                        }
-
-                        override fun onResponse(
-                            call: Call,
-                            response: Response,
-                        ) {
-                            if (!continuation.isActive) {
-                                response.close()
-                                return
-                            }
-                            val result =
-                                try {
-                                    response.use {
-                                        if (it.request.url != url || it.priorResponse != null) {
-                                            fail<T>(CareerBrowserCredentialFailure.REQUEST_REJECTED)
-                                        } else {
-                                            decode(it)
-                                        }
-                                    }
-                                } catch (_: IOException) {
-                                    fail<T>(CareerBrowserCredentialFailure.NETWORK_FAILED)
-                                } catch (_: Exception) {
-                                    fail<T>(CareerBrowserCredentialFailure.INVALID_RESPONSE)
-                                }
-                            if (result == null && lastFailure == null) {
-                                lastFailure = CareerBrowserCredentialFailure.INVALID_RESPONSE
-                            }
-                            continuation.resume(result) { _, abandoned, _ ->
-                                (abandoned as? CareerBrowserCredentials)?.close()
-                            }
-                        }
-                    },
-                )
+    ): T? =
+        withContext(ioDispatcher) {
+            val url = base?.credentialRequestUrl(path) ?: return@withContext null
+            if (!validScope()) return@withContext fail(CareerBrowserCredentialFailure.SCOPE_CHANGED)
+            if (tailnetTrust.enabled && !tailnetTrust.allowsRequest(url)) {
+                return@withContext fail(CareerBrowserCredentialFailure.TRUSTED_TRANSPORT_REJECTED)
             }
-        } finally {
-            call.cancel()
-            client.connectionPool.evictAll()
-            client.dispatcher.executorService.shutdown()
+            val client = clientFactory?.invoke() ?: newClient()
+            if (client.followRedirects || client.followSslRedirects) {
+                client.connectionPool.evictAll()
+                client.dispatcher.executorService.shutdown()
+                return@withContext fail(CareerBrowserCredentialFailure.REQUEST_REJECTED)
+            }
+            val call =
+                client.newCall(
+                    Request
+                        .Builder()
+                        .url(url)
+                        .header("Cache-Control", "no-store")
+                        .header("X-Hermes-Browser-Consent", "once")
+                        .post(body.toString().toRequestBody("application/json".toMediaType()))
+                        .build(),
+                )
+            try {
+                suspendCancellableCoroutine<T?> { continuation ->
+                    continuation.invokeOnCancellation {
+                        // Cancel off the UI thread so closing a TLS socket never throws NetworkOnMainThreadException.
+                        CoroutineScope(SupervisorJob() + ioDispatcher).launch {
+                            runCatching { call.cancel() }
+                        }
+                    }
+                    call.enqueue(
+                        object : Callback {
+                            override fun onFailure(
+                                call: Call,
+                                e: IOException,
+                            ) {
+                                if (!continuation.isActive) return
+                                lastFailure =
+                                    if (e is SSLException) {
+                                        CareerBrowserCredentialFailure.TLS_FAILED
+                                    } else {
+                                        CareerBrowserCredentialFailure.NETWORK_FAILED
+                                    }
+                                continuation.resume(null) { _, _, _ -> }
+                            }
+
+                            override fun onResponse(
+                                call: Call,
+                                response: Response,
+                            ) {
+                                if (!continuation.isActive) {
+                                    response.close()
+                                    return
+                                }
+                                val result =
+                                    try {
+                                        response.use {
+                                            if (it.request.url != url || it.priorResponse != null) {
+                                                fail<T>(CareerBrowserCredentialFailure.REQUEST_REJECTED)
+                                            } else {
+                                                decode(it)
+                                            }
+                                        }
+                                    } catch (_: IOException) {
+                                        fail<T>(CareerBrowserCredentialFailure.NETWORK_FAILED)
+                                    } catch (_: Exception) {
+                                        fail<T>(CareerBrowserCredentialFailure.INVALID_RESPONSE)
+                                    }
+                                if (result == null && lastFailure == null) {
+                                    lastFailure = CareerBrowserCredentialFailure.INVALID_RESPONSE
+                                }
+                                continuation.resume(result) { _, abandoned, _ ->
+                                    (abandoned as? CareerBrowserCredentials)?.close()
+                                }
+                            }
+                        },
+                    )
+                }
+            } finally {
+                // Closing idle HTTPS SSLSockets sends TLS close_notify; always run off the Main thread.
+                withContext(NonCancellable + ioDispatcher) {
+                    runCatching { call.cancel() }
+                    runCatching { client.connectionPool.evictAll() }
+                    runCatching { client.dispatcher.executorService.shutdown() }
+                }
+            }
         }
-    }
 
     private fun decode(
         response: Response,

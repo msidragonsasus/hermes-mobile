@@ -78,10 +78,16 @@ internal class CareerBrowserTailnetCookieJar(
 ) : CookieJar {
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         if (!trust.allowsRequest(url) || !isCurrent()) return emptyList()
-        val cookies =
+        val eligible =
             delegate.loadForRequest(url).filter {
-                it.name == SESSION_COOKIE_NAME && !it.secure && it.matches(url) && trust.matchesSession(it.value)
+                it.name == SESSION_COOKIE_NAME &&
+                    !it.secure &&
+                    cookiePathMatches(url, it.path) &&
+                    trust.matchesSession(it.value)
             }
+        // Prefer an exact host match, while still allowing a server-scoped session cookie
+        // mirrored across LAN/Tailscale addresses of the same configured Hermes endpoint.
+        val cookies = eligible.filter { it.matches(url) }.ifEmpty { eligible.take(1) }
         return if (isCurrent()) cookies else emptyList()
     }
 
@@ -89,4 +95,13 @@ internal class CareerBrowserTailnetCookieJar(
         url: HttpUrl,
         cookies: List<Cookie>,
     ) = Unit
+}
+
+private fun cookiePathMatches(
+    url: HttpUrl,
+    path: String,
+): Boolean {
+    val urlPath = url.encodedPath
+    if (urlPath == path) return true
+    return urlPath.startsWith(path) && (path.endsWith("/") || urlPath[path.length] == '/')
 }

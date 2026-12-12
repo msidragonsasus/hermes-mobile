@@ -1,5 +1,6 @@
 package com.m57.hermescontrol.career
 
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResult
@@ -261,16 +262,21 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
                 }
                 val source = CareerBrowserCredentialSource(connectionScope)
                 if (source.importCredentials(companyId, version, policy) {
-                        scopeCurrent() && credentials.saveImported(companyId, it, restoreForgotten)
+                        scopeCurrent() && credentials.saveImported(companyId, it, restoreForgotten, authoritative)
                     }
                 ) {
                     credentialState = BrowserCredentialState.AVAILABLE
                     return
                 }
-                credentialFailure = source.lastFailure?.userMessage
+                credentialFailure =
+                    source.lastFailure?.userMessage ?: "端末のログイン情報を保存できませんでした。"
             }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
+            Log.w("CareerBrowser", "Credential load failed: ${error::class.java.simpleName}")
+            if (credentialFailure == null) {
+                credentialFailure = "端末のログイン情報を読み込めませんでした。"
+            }
         }
         credentialState = BrowserCredentialState.UNAVAILABLE
     }
@@ -775,9 +781,9 @@ fun CareerMyPageBrowserScreen(key: CareerMyPageBrowserKey) {
             title = { Text("内部ブラウザの状態") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(LocalSpacing.current.md)) {
-                    CareerBrowserDetailRow("接続先", activeOrigin ?: "確認中")
-                    CareerBrowserDetailRow("状態", status.ifBlank { "ページを表示中" })
-                    credentialFailure?.let { CareerBrowserDetailRow("ログイン情報", it) }
+                    for ((label, value) in careerBrowserStatusDetailRows(activeOrigin, status, credentialFailure)) {
+                        CareerBrowserDetailRow(label, value)
+                    }
                 }
             },
             confirmButton = {
@@ -876,6 +882,22 @@ internal fun careerBrowserStatusTone(status: String): CareerBrowserStatusTone =
         DONE_MARKERS.any { it in status } -> CareerBrowserStatusTone.DONE
         else -> CareerBrowserStatusTone.INFO
     }
+
+internal fun careerBrowserStatusDetailRows(
+    activeOrigin: String?,
+    status: String,
+    credentialFailure: String?,
+): List<Pair<String, String>> {
+    val statusText = status.ifBlank { "ページを表示中" }
+    val failure = credentialFailure?.takeIf { it.isNotBlank() }
+    return buildList {
+        add("接続先" to (activeOrigin ?: "確認中"))
+        if (failure != statusText) {
+            add("状態" to statusText)
+        }
+        failure?.let { add("ログイン情報" to it) }
+    }
+}
 
 private val ATTENTION_MARKERS =
     listOf("できません", "中断", "異なる", "変わりました", "終了しました", "閉じました", "停止", "再送しません", "最大")

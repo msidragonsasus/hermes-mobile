@@ -92,13 +92,16 @@ internal class CareerBrowserCredentialStore(
         companyId: String,
         credentials: CareerBrowserCredentials,
         restoreForgotten: Boolean,
+        authoritative: Boolean = false,
     ): Boolean =
         withContext(Dispatchers.IO) {
             synchronized(writeLock) {
                 val current = stored(companyId)
                 if (current == CareerBrowserCredentialRecord.FORGOTTEN && !restoreForgotten) return@synchronized false
-                CareerBrowserCredentialRecord.decode(current)?.use {
-                    if (it.version > credentials.version) return@synchronized false
+                if (!authoritative) {
+                    CareerBrowserCredentialRecord.decode(current)?.use {
+                        if (it.version > credentials.version) return@synchronized false
+                    }
                 }
                 write(companyId, CareerBrowserCredentialRecord.encode(credentials))
                 true

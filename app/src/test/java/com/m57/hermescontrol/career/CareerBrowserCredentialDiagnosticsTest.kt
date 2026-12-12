@@ -67,7 +67,7 @@ class CareerBrowserCredentialDiagnosticsTest {
     }
 
     private fun source(trustedEndpoint: String = "") =
-        CareerBrowserCredentialSource(careerScope(), trustedEndpoint) { client }
+        CareerBrowserCredentialSource(careerScope(), trustedEndpoint, ioDispatcher = dispatcher) { client }
 
     private fun respond(
         status: Int,

@@ -205,4 +205,48 @@ class CareerBrowserTailnetTrustTest {
         val jar = CareerBrowserTailnetCookieJar(delegate, trust()) { current }
         assertTrue(jar.loadForRequest(request).isEmpty())
     }
+
+    @Test
+    fun cookieJarForwardsSameServerSessionCookieAcrossLanAndTailscaleHosts() {
+        val lanCookie =
+            Cookie
+                .Builder()
+                .name(SESSION_COOKIE_NAME)
+                .value("synthetic-session")
+                .hostOnlyDomain("192.168.1.50")
+                .path("/")
+                .build()
+        val wrongPathCookie =
+            Cookie
+                .Builder()
+                .name(SESSION_COOKIE_NAME)
+                .value("synthetic-session")
+                .hostOnlyDomain("192.168.1.50")
+                .path("/other-app")
+                .build()
+        val secureCookie =
+            Cookie
+                .Builder()
+                .name(SESSION_COOKIE_NAME)
+                .value("synthetic-session")
+                .hostOnlyDomain("192.168.1.50")
+                .path("/")
+                .secure()
+                .build()
+        val delegate =
+            object : CookieJar {
+                override fun loadForRequest(url: HttpUrl): List<Cookie> =
+                    listOf(wrongPathCookie, secureCookie, lanCookie)
+
+                override fun saveFromResponse(
+                    url: HttpUrl,
+                    cookies: List<Cookie>,
+                ) = error("must not persist")
+            }
+        val jar = CareerBrowserTailnetCookieJar(delegate, trust()) { true }
+        assertEquals(listOf(lanCookie), jar.loadForRequest(request))
+        val lanRequest =
+            "http://192.168.1.50:9119/api/plugins/career/mypage/browser-credentials?profile=default".toHttpUrl()
+        assertTrue(jar.loadForRequest(lanRequest).isEmpty())
+    }
 }
