@@ -181,6 +181,7 @@ internal fun proceedLabel(
         null -> "確認中…"
         ServiceConnectPlan.GoogleAccount, ServiceConnectPlan.GoogleWorkspace -> "Googleに進む"
         ServiceConnectPlan.SlackLogin -> "Slackに進む"
+        is ServiceConnectPlan.Hosted -> "${service.name}に進む"
         is ServiceConnectPlan.SignIn -> service.authSuite?.proceedLabel ?: "${service.name}に進む"
         is ServiceConnectPlan.Install -> "${service.name}に進む"
         is ServiceConnectPlan.ServerManaged, is ServiceConnectPlan.Unavailable -> null
@@ -201,7 +202,7 @@ internal fun connectNotes(
     plan: ServiceConnectPlan?,
 ): List<String> =
     listOfNotNull(
-        "Hermesが${service.summary}ために使います。",
+        if (plan is ServiceConnectPlan.Hosted) service.summary else "Hermesが${service.summary}ために使います。",
         when (plan) {
             null -> {
                 "接続方法を確認しています。"
@@ -213,6 +214,10 @@ internal fun connectNotes(
 
             ServiceConnectPlan.GoogleWorkspace -> {
                 "Googleでアカウントを選び、カレンダー・ドライブ・ドキュメントの利用を許可します。カレンダーとドライブは同じ接続を使います。"
+            }
+
+            is ServiceConnectPlan.Hosted -> {
+                "Nous Portal経由で接続します。未ログインの場合、ゲストアカウントが作成されることがあります。ブラウザで許可する権限を確認してください。"
             }
 
             ServiceConnectPlan.SlackLogin -> {
@@ -240,6 +245,10 @@ internal fun connectNotes(
                 plan.reason
             }
         },
-        "接続情報はHermesサーバーに保存します。接続はあとから解除できます。"
-            .takeIf { plan !is ServiceConnectPlan.Unavailable && plan !is ServiceConnectPlan.ServerManaged },
+        if (plan is ServiceConnectPlan.Hosted) {
+            "接続の解除はNous Portalで行えます。既存の同期設定は変わりません。"
+        } else {
+            "接続情報はHermesサーバーに保存します。接続はあとから解除できます。"
+                .takeIf { plan !is ServiceConnectPlan.Unavailable && plan !is ServiceConnectPlan.ServerManaged }
+        },
     )

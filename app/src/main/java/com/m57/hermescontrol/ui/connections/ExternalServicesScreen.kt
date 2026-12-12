@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.m57.hermescontrol.ConnectorCatalogKey
 import com.m57.hermescontrol.ExternalServiceDetailKey
 import com.m57.hermescontrol.McpConnectionSettingsKey
 import com.m57.hermescontrol.McpServersScreen
@@ -27,7 +28,7 @@ import com.m57.hermescontrol.ui.common.NavIcon
 import com.m57.hermescontrol.ui.mcp.McpServersViewModel
 
 @Composable
-private fun servicesModel(): ExternalServicesViewModel {
+internal fun servicesModel(): ExternalServicesViewModel {
     val scope = AppScope.connectionKey()
     return viewModel(key = "external-services:$scope") {
         ExternalServicesViewModel(DashboardExternalServicesRepository(scope))
@@ -35,15 +36,17 @@ private fun servicesModel(): ExternalServicesViewModel {
 }
 
 @Composable
-fun ExternalServicesScreen() {
+fun ExternalServicesScreen(catalog: Boolean = false) {
     val model = servicesModel()
     val state by model.state.collectAsStateWithLifecycle()
     LaunchedEffect(model) { model.refresh() }
     HermesScaffold(
-        title = { Text(stringResource(R.string.management_external_services)) },
+        title = {
+            Text(stringResource(if (catalog) R.string.connectors_explore else R.string.management_external_services))
+        },
         navigationIcon = NavIcon.Back { NavigationController.goBack() },
         drawerGesturesEnabled = false,
-        isRefreshing = state.loading,
+        isRefreshing = state.loading || state.officialLoading,
         onRefresh = model::refresh,
     ) {
         ExternalServicesContent(
@@ -52,6 +55,10 @@ fun ExternalServicesScreen() {
             onOpenServer = { NavigationController.navigateTo(McpConnectionSettingsKey(serverName = it)) },
             onAdvanced = { NavigationController.navigateTo(McpServersScreen) },
             onRetry = model::refresh,
+            catalog = catalog,
+            onExplore = { NavigationController.navigateTo(ConnectorCatalogKey) },
+            onOfficial = { NavigationController.navigateTo(ExternalServiceDetailKey(it, official = true)) },
+            onPortal = { NavigationController.navigateTo(com.m57.hermescontrol.ProvidersScreen) },
         )
     }
 }
@@ -82,7 +89,7 @@ fun ExternalServiceDetailScreen(serviceId: String) {
 }
 
 /** Only https provider pages are opened from the connect sheet. */
-private fun openHttps(
+internal fun openHttps(
     context: android.content.Context,
     url: String,
 ) {

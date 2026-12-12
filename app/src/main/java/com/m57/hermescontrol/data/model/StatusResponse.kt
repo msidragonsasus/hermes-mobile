@@ -10,6 +10,7 @@ data class StatusResponse(
     val gateway_platforms: Map<String, PlatformStatus?>? = null,
     val memory: MemoryPressureStatus? = null,
     val disk: DiskPressureStatus? = null,
+    val nous_session_valid: String? = null,
 )
 
 @Serializable

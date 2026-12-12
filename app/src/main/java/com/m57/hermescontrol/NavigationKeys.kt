@@ -88,8 +88,11 @@ import kotlinx.serialization.Serializable
 
 @Serializable data object SettingsExternalServices : NavKey
 
+@Serializable data object ConnectorCatalogKey : NavKey
+
 @Serializable data class ExternalServiceDetailKey(
     val serviceId: String,
+    val official: Boolean = false,
 ) : NavKey
 
 @Serializable data class McpConnectionSettingsKey(

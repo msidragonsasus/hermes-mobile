@@ -7,6 +7,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
@@ -52,7 +56,7 @@ class ExternalServicesUiTest {
 
     @Test fun searchByJapaneseIntentAndOpenTheCorrectService() {
         var opened = ""
-        render(onOpen = { opened = it })
+        render(catalog = true, onOpen = { opened = it })
         compose.onNode(hasSetTextAction()).performClick().performTextInput("日程")
         captureScreen("search-ime")
         compose.onNodeWithTag("service_calendar").assertIsDisplayed().performClick()
@@ -60,13 +64,15 @@ class ExternalServicesUiTest {
         assertEquals("calendar", opened)
     }
 
-    @Test fun configuredFilterDoesNotShowUnconfiguredServices() {
+    @Test fun enabledListIncludesOnlyExistingConnectionsAndAttentionFilterFindsFailures() {
         render()
-        compose.onNodeWithText("設定済み").performClick()
         compose.onNodeWithTag("service_gmail").assertIsDisplayed()
         compose.onNodeWithTag("service_slack").assertIsDisplayed()
         compose.onNodeWithTag("service_calendar").assertDoesNotExist()
-        compose.onNodeWithTag("service_figma").assertDoesNotExist()
+        compose.onNodeWithTag("service_figma").assertIsDisplayed()
+        compose.onNodeWithText("要確認").performClick()
+        compose.onNodeWithTag("service_gmail").assertDoesNotExist()
+        compose.onNodeWithTag("service_figma").assertIsDisplayed()
     }
 
     @Test fun lightCatalogPreview() {
@@ -74,9 +80,12 @@ class ExternalServicesUiTest {
         capture("catalog-light")
     }
 
-    @Test fun defaultCatalogFitsSixServiceRows() {
-        render()
-        listOf("gmail", "calendar", "drive", "docs", "tasks", "figma").forEach {
+    @Test fun catalogFitsSixUnusedServicesAndHidesEnabledOnes() {
+        render(catalog = true)
+        compose.onNodeWithTag("service_gmail").assertDoesNotExist()
+        compose.onNodeWithTag("service_slack").assertDoesNotExist()
+        compose.onNodeWithTag("service_figma").assertDoesNotExist()
+        listOf("outlook", "calendar", "drive", "docs", "tasks", "dropbox").forEach {
             compose.onNodeWithTag("service_$it").assertIsDisplayed()
         }
     }
@@ -212,7 +221,42 @@ class ExternalServicesUiTest {
         capture("connection-settings-light-200")
     }
 
+    @Test fun explorerOpensSeparatelyAndSearchesTheWholeOfficialCatalog() {
+        var selected = ""
+        val official =
+            ConnectorInventory(
+                entries =
+                    List(73) {
+                        HermesConnector("source$it", ServiceConnectionState.NOT_CONFIGURED, "Source $it")
+                    },
+                supported = true,
+            )
+        compose.setContent {
+            HermesControlTheme(themePreference = ThemePreference.LIGHT) {
+                var exploring by remember { mutableStateOf(false) }
+                ExternalServicesContent(
+                    fixture.copy(official = official),
+                    {},
+                    {},
+                    {},
+                    {},
+                    catalog = exploring,
+                    onExplore = { exploring = true },
+                    onOfficial = { selected = it },
+                )
+            }
+        }
+        compose.onNodeWithTag("official_source0").assertDoesNotExist()
+        compose.onNodeWithTag("connector_explore").performClick()
+        compose.onNodeWithTag("official_source0").assertIsDisplayed()
+        capture("catalog-official")
+        compose.onNode(hasSetTextAction()).performClick().performTextInput("Source 72")
+        compose.onNodeWithTag("official_source72").assertIsDisplayed().performClick()
+        assertEquals("source72", selected)
+    }
+
     private fun render(
+        catalog: Boolean = false,
         dark: Boolean = false,
         scale: Float = 1f,
         onOpen: (String) -> Unit = {},
@@ -225,7 +269,7 @@ class ExternalServicesUiTest {
                         title = { androidx.compose.material3.Text("外部サービス連携") },
                         drawerGesturesEnabled = false,
                     ) {
-                        ExternalServicesContent(fixture, onOpen, {}, {}, {})
+                        ExternalServicesContent(fixture, onOpen, {}, {}, {}, catalog = catalog)
                     }
                 }
             }

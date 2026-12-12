@@ -200,6 +200,7 @@ object AppManagement {
                 it in com.m57.hermescontrol.ui.settings.SettingsDirectory.destinations ||
                 it is com.m57.hermescontrol.agents.BotDefaultsKey ||
                 it is com.m57.hermescontrol.agents.BotSettingsKey ||
+                it == com.m57.hermescontrol.ConnectorCatalogKey ||
                 it is com.m57.hermescontrol.ExternalServiceDetailKey ||
                 it is com.m57.hermescontrol.McpConnectionSettingsKey ||
                 it == com.m57.hermescontrol.SettingsGoogleConnection ||

@@ -29,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
@@ -38,6 +39,7 @@ import com.m57.hermescontrol.data.model.McpServer
 import com.m57.hermescontrol.theme.LocalSpacing
 import com.m57.hermescontrol.ui.common.CompactListRow
 import com.m57.hermescontrol.ui.common.EmptyState
+import com.m57.hermescontrol.ui.common.LoadingState
 import com.m57.hermescontrol.ui.common.PrimaryPillButton
 import com.m57.hermescontrol.ui.common.SearchBar
 import com.m57.hermescontrol.ui.common.SettingsGroup
@@ -57,105 +59,120 @@ internal fun ExternalServicesContent(
     onOpenServer: (String) -> Unit,
     onAdvanced: () -> Unit,
     onRetry: () -> Unit,
+    catalog: Boolean = false,
+    onExplore: () -> Unit = {},
+    onOfficial: (String) -> Unit = {},
+    onPortal: () -> Unit = {},
 ) {
     val spacing = LocalSpacing.current
-    var query by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableStateOf("すべて") }
-    val filtered =
-        externalServices.filter { service ->
-            val status = serviceConnectionState(service, state)
-            val matchesFilter =
-                when (filter) {
-                    "設定済み" -> {
-                        status in
-                            setOf(
-                                ServiceConnectionState.CONNECTED,
-                                ServiceConnectionState.CONFIGURED,
-                                ServiceConnectionState.DISABLED,
-                            )
-                    }
-
-                    "要確認" -> {
-                        status in setOf(ServiceConnectionState.NEEDS_ATTENTION, ServiceConnectionState.UNKNOWN)
-                    }
-
-                    else -> {
-                        true
-                    }
-                }
-            matchesFilter && service.matchesSearch(query)
-        }
-    val other =
-        state.servers
-            .filter { server -> externalServices.none { it.matches(server) } }
-            .filter { it.name.contains(query.trim(), true) }
-            .filter { filter != "要確認" || !it.error.isNullOrBlank() || it.status in setOf("error", "failed") }
+    var query by rememberSaveable(catalog) { mutableStateOf("") }
+    var attention by rememberSaveable(catalog) { mutableStateOf(false) }
+    val rows = state.directory(catalog, query, attention)
+    val searching = query.isNotBlank() || attention
+    val failed = state.mcpError || state.gmailError || state.official.incomplete
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("external_services"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
     ) {
         item {
             SearchBar(query, { query = it }, placeholder = "サービス名・使い方で検索")
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()).padding(top = spacing.xs),
-                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-            ) {
-                listOf("すべて", "設定済み", "要確認").forEach { label ->
-                    FilterChip(
-                        selected = filter == label,
-                        onClick = { filter = label },
-                        label = { Text(label) },
-                        border = null,
-                    )
+            if (!catalog) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()).padding(top = spacing.xs),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                ) {
+                    listOf(false, true).forEach { needsAttention ->
+                        FilterChip(
+                            selected = attention == needsAttention,
+                            onClick = { attention = needsAttention },
+                            label = { Text(if (needsAttention) "要確認" else "すべて") },
+                            border = null,
+                        )
+                    }
                 }
             }
         }
-        if (state.mcpError || state.gmailError) {
+        if (failed) {
             item {
                 CompactListRow(trailing = { TextButton(onClick = onRetry) { Text("再読込") } }) {
                     Text(
-                        "一部の接続状態を確認できません。",
+                        if (state.official.incomplete) "公式コネクタの一部を取得できません。" else "一部の接続状態を確認できません。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
             }
         }
-        if (filtered.isNotEmpty()) item { SettingsGroupLabel(stringResource(R.string.settings_group_connectors)) }
-        itemsIndexed(filtered, key = { _, service -> service.id }) { index, service ->
-            SettingsListItem(first = index == 0, last = index == filtered.lastIndex) {
-                val status = serviceConnectionState(service, state)
-                SettingsRow(
-                    title = service.name,
-                    subtitle = service.summary,
-                    modifier = Modifier.testTag("service_${service.id}"),
-                    leading = { ServiceIcon(service, 24.dp) },
-                    onClick = { onOpenService(service.id) },
-                    // "Not set" is the quiet default; only states worth noticing get a badge.
-                    status =
-                        if (status != ServiceConnectionState.NOT_CONFIGURED) {
-                            { ConnectionBadge(status) }
-                        } else {
-                            null
-                        },
-                    chevron = true,
+        if (state.official.needsLogin) {
+            item {
+                SettingsGroupLabel("Nous Portal")
+                SettingsGroup {
+                    row { SettingsRow("公式コネクタを使うには再ログインしてください", chevron = true, onClick = onPortal) }
+                }
+            }
+        }
+        if (rows.official.isNotEmpty()) item { SettingsGroupLabel(stringResource(R.string.connectors_official)) }
+        itemsIndexed(rows.official, key = { _, entry -> "official:${entry.slug}" }) { index, entry ->
+            SettingsListItem(first = index == 0, last = index == rows.official.lastIndex) {
+                DirectoryRow(entry.service, entry.state, "official_${entry.slug}") { onOfficial(entry.slug) }
+            }
+        }
+        if (rows.services.isNotEmpty()) {
+            item {
+                SettingsGroupLabel(
+                    stringResource(if (catalog) R.string.connectors_other else R.string.connectors_enabled),
                 )
             }
         }
-        if (other.isNotEmpty()) item { SettingsGroupLabel("その他の接続") }
-        itemsIndexed(
-            other,
-            key = { _, server -> "server:${server.name}" },
-        ) { index, server ->
-            SettingsListItem(first = index == 0, last = index == other.lastIndex) {
+        itemsIndexed(rows.services, key = { _, service -> service.id }) { index, service ->
+            SettingsListItem(first = index == 0, last = index == rows.services.lastIndex) {
+                val status = serviceConnectionState(service, state)
+                DirectoryRow(service, status, "service_${service.id}") {
+                    val disabled = state.servers.firstOrNull { !it.enabled && service.matches(it) }
+                    if (status == ServiceConnectionState.DISABLED && disabled != null) {
+                        onOpenServer(disabled.name)
+                    } else {
+                        onOpenService(service.id)
+                    }
+                }
+            }
+        }
+        if (rows.servers.isNotEmpty()) item { SettingsGroupLabel("その他の接続") }
+        itemsIndexed(rows.servers, key = { _, server -> "server:${server.name}" }) { index, server ->
+            SettingsListItem(first = index == 0, last = index == rows.servers.lastIndex) {
                 ConnectionTargetRow(server) { onOpenServer(server.name) }
             }
         }
-        if (filtered.isEmpty() && other.isEmpty()) {
-            item { EmptyState(title = "該当するサービスがありません", subtitle = "検索語や絞り込みを変えてください。") }
+        if (rows.empty) {
+            item {
+                when {
+                    state.loading || state.officialLoading -> {
+                        LoadingState()
+                    }
+
+                    searching -> {
+                        EmptyState(title = "該当するサービスがありません", subtitle = "検索語や絞り込みを変えてください。")
+                    }
+
+                    !failed && !state.official.needsLogin -> {
+                        EmptyState(title = if (catalog) "追加できるコネクタはありません" else "有効なコネクタはありません")
+                    }
+                }
+            }
         }
         item {
             SettingsGroup(Modifier.padding(top = 24.dp)) {
+                if (!catalog) {
+                    row {
+                        SettingsRow(
+                            title = stringResource(R.string.connectors_explore),
+                            leading = { Icon(Icons.Default.Add, null, Modifier.size(24.dp)) },
+                            chevron = true,
+                            onClick = onExplore,
+                            modifier = Modifier.testTag("connector_explore"),
+                        )
+                    }
+                }
                 row {
                     SettingsRow(
                         title = stringResource(R.string.settings_group_custom_connections),
@@ -166,6 +183,27 @@ internal fun ExternalServicesContent(
             }
         }
     }
+}
+
+@Composable
+private fun DirectoryRow(
+    service: ExternalService,
+    status: ServiceConnectionState,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    val hasStatus = status != ServiceConnectionState.NOT_CONFIGURED
+    val inline = hasStatus && LocalDensity.current.fontScale >= 1.3f
+    SettingsRow(
+        title = service.name,
+        subtitle = if (inline) "${status.label} · ${service.summary}" else service.summary,
+        subtitleMaxLines = if (inline) 4 else 2,
+        modifier = Modifier.testTag(tag),
+        leading = { ServiceIcon(service, 24.dp) },
+        onClick = onClick,
+        status = if (hasStatus && !inline) ({ ConnectionBadge(status) }) else null,
+        chevron = true,
+    )
 }
 
 @Composable
@@ -261,10 +299,10 @@ internal fun ExternalServiceDetailContent(
 }
 
 @Composable
-private fun ServiceHeaderSection(
+internal fun ServiceHeaderSection(
     service: ExternalService,
     onRefresh: () -> Unit,
-    onSetup: () -> Unit,
+    onSetup: (() -> Unit)? = null,
 ) {
     val spacing = LocalSpacing.current
     var info by rememberSaveable(service.id) { mutableStateOf(false) }
@@ -276,9 +314,9 @@ private fun ServiceHeaderSection(
                 leading = { SettingsServiceMark { ServiceIcon(service, 28.dp) } },
                 trailing = {
                     SettingsOverflowMenu(
-                        listOf(
+                        listOfNotNull(
                             SettingsMenuItem("再読込", onClick = onRefresh),
-                            SettingsMenuItem("詳細設定", onClick = onSetup),
+                            onSetup?.let { SettingsMenuItem("詳細設定", onClick = it) },
                             SettingsMenuItem(if (info) "説明を閉じる" else "使い方と接続の説明") { info = !info },
                         ),
                         contentDescription = "${service.name}の操作",
@@ -387,7 +425,9 @@ private fun ServiceAccountCapabilitySection(
             }
         }
 
-        AccountCapability.NONE -> Unit
+        AccountCapability.NONE -> {
+            Unit
+        }
     }
 }
 
@@ -456,7 +496,7 @@ private fun ServiceConnectionTargetsSection(
 }
 
 @Composable
-private fun ServiceActionsSection(
+internal fun ServiceActionsSection(
     serviceId: String,
     actions: List<String>,
 ) {

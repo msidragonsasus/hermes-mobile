@@ -337,9 +337,18 @@ private fun appEntryProvider(
         com.m57.hermescontrol.ui.connections
             .ExternalServicesScreen()
     }
-    entry<ExternalServiceDetailKey> {
+    entry<ConnectorCatalogKey> {
         com.m57.hermescontrol.ui.connections
-            .ExternalServiceDetailScreen(it.serviceId)
+            .ExternalServicesScreen(catalog = true)
+    }
+    entry<ExternalServiceDetailKey> {
+        if (it.official) {
+            com.m57.hermescontrol.ui.connections
+                .OfficialConnectorScreen(it.serviceId)
+        } else {
+            com.m57.hermescontrol.ui.connections
+                .ExternalServiceDetailScreen(it.serviceId)
+        }
     }
     entry<McpConnectionSettingsKey> { key ->
         val scope = AppScope.connectionKey()

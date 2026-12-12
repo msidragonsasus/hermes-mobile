@@ -14,14 +14,19 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.m57.hermescontrol.data.local.AppScope
+import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.data.model.McpCatalogEntry
 import com.m57.hermescontrol.data.model.McpServer
 import com.m57.hermescontrol.data.remote.ApiClient
+import com.m57.hermescontrol.data.ws.ConnectionStatus
+import com.m57.hermescontrol.data.ws.HermesWsClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** High-level grouping used for search and future category filters. */
 internal enum class ServiceCategory(
@@ -123,7 +128,15 @@ internal val externalServices =
             name = "Google カレンダー",
             summary = "予定を調べる・日程を整理する",
             examples = listOf("今週の予定を確認", "日程調整に必要な予定を調べる"),
-            aliases = setOf("calendar", "google-calendar", "gcal", "google-workspace", "google-workspace-mcp", "workspace-mcp"),
+            aliases =
+                setOf(
+                    "calendar",
+                    "google-calendar",
+                    "gcal",
+                    "google-workspace",
+                    "google-workspace-mcp",
+                    "workspace-mcp",
+                ),
             category = ServiceCategory.CALENDAR,
             icon = Icons.Default.CalendarMonth,
             authSuite = AuthSuite.GoogleSuite,
@@ -134,7 +147,15 @@ internal val externalServices =
             name = "Google Drive",
             summary = "ファイルを探す・資料を読み解く",
             examples = listOf("関連する資料を検索", "文書を読んで要点を整理"),
-            aliases = setOf("drive", "google-drive", "gdrive", "google-workspace", "google-workspace-mcp", "workspace-mcp"),
+            aliases =
+                setOf(
+                    "drive",
+                    "google-drive",
+                    "gdrive",
+                    "google-workspace",
+                    "google-workspace-mcp",
+                    "workspace-mcp",
+                ),
             category = ServiceCategory.STORAGE,
             icon = Icons.Default.Folder,
             authSuite = AuthSuite.GoogleSuite,
@@ -267,12 +288,22 @@ internal data class ExternalServicesState(
     val mcpError: Boolean = false,
     val gmailError: Boolean = false,
     val hasLoaded: Boolean = !loading,
+    val official: ConnectorInventory = ConnectorInventory(),
+    val workspace: GoogleConnectionStatus? = null,
+    val slack: SlackConnectionStatus? = null,
+    val officialLoading: Boolean = false,
 )
 
 internal interface ExternalServicesRepository {
     suspend fun servers(): List<McpServer>
 
     suspend fun gmail(): GoogleConnectionStatus
+
+    suspend fun connectors(): ConnectorInventory = ConnectorInventory()
+
+    suspend fun workspace(): GoogleConnectionStatus? = null
+
+    suspend fun slack(): SlackConnectionStatus? = null
 }
 
 internal class DashboardExternalServicesRepository(
@@ -290,6 +321,32 @@ internal class DashboardExternalServicesRepository(
     }
 
     override suspend fun gmail(): GoogleConnectionStatus = google.status()
+
+    override suspend fun workspace() = DashboardGoogleWorkspaceRepository(scope).status()
+
+    override suspend fun slack() = DashboardSlackConnectionRepository(scope).status()
+
+    override suspend fun connectors(): ConnectorInventory {
+        if ((AuthManager.activeProfileId.value ?: AppScope.PROFILE) != AppScope.PROFILE) return ConnectorInventory()
+        // REST may be ready several seconds before the socket after returning from the browser.
+        if (HermesWsClient.connectionStatus.value != ConnectionStatus.CONNECTED) {
+            withTimeoutOrNull(5_000) {
+                HermesWsClient.connectionStatus.first { it == ConnectionStatus.CONNECTED }
+            } ?: return ConnectorInventory(incomplete = true)
+        }
+        val result =
+            try {
+                HermesConnectors.current(scope).inventory()
+            } catch (error: HermesWsClient.HermesRpcException) {
+                if (error.code == -32601) return ConnectorInventory()
+                ConnectorInventory(incomplete = true)
+            }
+        if (result.entries.isNotEmpty()) return result
+        check(scope == AppScope.connectionKey())
+        val terminal = api.getStatus().body()?.nous_session_valid == "terminal"
+        check(scope == AppScope.connectionKey())
+        return result.copy(needsLogin = terminal)
+    }
 }
 
 internal class ExternalServicesViewModel(
@@ -304,11 +361,14 @@ internal class ExternalServicesViewModel(
         refreshing = true
         // Keep the detail route stable while refreshing. A failed read clears its inventory.
         val previous = mutableState.value
-        mutableState.value = ExternalServicesState(servers = previous.servers, hasLoaded = previous.hasLoaded)
+        mutableState.value = previous.copy(loading = true, officialLoading = true)
         viewModelScope.launch {
             try {
                 val servers = async { read { repository.servers() } }
                 val gmail = async { read { repository.gmail() } }
+                val official = async { read { repository.connectors() } }
+                val workspace = async { read { repository.workspace() } }
+                val slack = async { read { repository.slack() } }
                 val serverResult = servers.await()
                 val gmailResult = gmail.await()
                 mutableState.value =
@@ -318,6 +378,15 @@ internal class ExternalServicesViewModel(
                         gmail = gmailResult.getOrNull(),
                         mcpError = serverResult.isFailure,
                         gmailError = gmailResult.isFailure,
+                        slack = slack.await().getOrNull(),
+                        workspace = workspace.await().getOrNull(),
+                        official = previous.official,
+                        officialLoading = true,
+                    )
+                mutableState.value =
+                    mutableState.value.copy(
+                        official = official.await().getOrDefault(ConnectorInventory(incomplete = true)),
+                        officialLoading = false,
                     )
             } finally {
                 refreshing = false
@@ -366,6 +435,18 @@ internal fun serviceConnectionState(
         }
     }
     if (oauthServer != null) return oauthServer.oauthConnectionState()
+    if (service.accountCapability == AccountCapability.GOOGLE_WORKSPACE_FALLBACK) {
+        val workspace = state.workspace
+        if (workspace?.state == "reauth_required" || workspace?.accounts?.any { it.state != "connected" } == true) {
+            return ServiceConnectionState.NEEDS_ATTENTION
+        }
+        if (workspace?.state == "connected" || workspace?.accounts?.any { it.state == "connected" } == true) {
+            return ServiceConnectionState.CONNECTED
+        }
+    }
+    if (service.accountCapability == AccountCapability.SLACK_NATIVE && state.slack?.state == "authorized") {
+        return if (state.slack.enabled) ServiceConnectionState.CONNECTED else ServiceConnectionState.DISABLED
+    }
     val servers = state.servers.filter(service::matches)
     if (servers.any { it.enabled && (!it.error.isNullOrBlank() || it.status in setOf("error", "failed")) }) {
         return ServiceConnectionState.NEEDS_ATTENTION
@@ -420,3 +501,46 @@ internal fun actionLabel(name: String): String =
         .filter { it.isNotEmpty() }
         .joinToString(" ")
         .replaceFirstChar { it.uppercase() }
+
+/** A permitted but never linked account is still a catalog entry. Keep broken grants discoverable. */
+internal fun ServiceConnectionState.inCatalog(): Boolean =
+    this == ServiceConnectionState.NOT_CONFIGURED || this == ServiceConnectionState.DISABLED ||
+        this == ServiceConnectionState.UNKNOWN
+
+internal data class ConnectorDirectory(
+    val official: List<HermesConnector>,
+    val services: List<ExternalService>,
+    val servers: List<McpServer>,
+) {
+    val empty get() = official.isEmpty() && services.isEmpty() && servers.isEmpty()
+}
+
+internal fun ExternalServicesState.directory(
+    catalog: Boolean,
+    query: String,
+    attention: Boolean,
+): ConnectorDirectory {
+    val snapshot = if (loading) copy(loading = false) else this
+
+    fun visible(status: ServiceConnectionState) =
+        status.inCatalog() == catalog && (!attention || status == ServiceConnectionState.NEEDS_ATTENTION)
+
+    return ConnectorDirectory(
+        official = official.entries.filter { visible(it.state) && it.service.matchesSearch(query) },
+        services =
+            externalServices.filter { service ->
+                val status = serviceConnectionState(service, snapshot)
+                // Core v1 retired the installer. Keep local account setup and existing MCP connections.
+                val local =
+                    !official.supported || service.accountCapability != AccountCapability.NONE ||
+                        servers.any(service::matches)
+                local && visible(status) && service.matchesSearch(query)
+            },
+        servers =
+            servers.filter { server ->
+                server.enabled != catalog && externalServices.none { it.matches(server) } &&
+                    server.name.contains(query.trim(), true) &&
+                    (!attention || !server.error.isNullOrBlank() || server.status in setOf("error", "failed"))
+            },
+    )
+}

@@ -176,6 +176,34 @@ class HermesWsClientTest {
         }
 
     @Test
+    fun connectorRpcUsesTheDefaultProfileAndRefusesAnotherScopeOrMethod() =
+        runBlocking {
+            val socket = mockk<WebSocket>(relaxed = true)
+            val listener = diagnosticListener(socket)
+            every { AuthManager.getSelectedProfileId() } returns null
+            every { AuthManager.activeProfileId } returns MutableStateFlow(null)
+            val frames = mutableListOf<JsonObject>()
+            every { socket.send(any<String>()) } answers {
+                val frame = Json.parseToJsonElement(firstArg<String>()).jsonObject
+                frames.add(frame)
+                listener.onMessage(socket, """{"id":${frame["id"]},"result":{"available":true,"connectors":[]}}""")
+                true
+            }
+            val scope = checkNotNull(HermesWsClient.connectionScope.value)
+            val owner = mapOf("owner" to mapOf("type" to "account"))
+            val response = HermesWsClient.connectorRequest(scope, "connectors.list", owner)
+            assertEquals(true, response["available"])
+            val other = scope.copy(serverProfileId = "other")
+            assertTrue(runCatching { HermesWsClient.connectorRequest(other, "connectors.list", owner) }.isFailure)
+            assertTrue(runCatching { HermesWsClient.connectorRequest(scope, "other", owner) }.isFailure)
+            val frame = frames.single()
+            assertTrue(frame["id"]!!.jsonPrimitive.content.startsWith("mobile-connector-"))
+            assertEquals("default", frame["params"]!!.jsonObject["profile"]!!.jsonPrimitive.content)
+            val account = frame["params"]!!.jsonObject["owner"]!!.jsonObject
+            assertEquals("account", account["type"]!!.jsonPrimitive.content)
+        }
+
+    @Test
     fun integratedSingleClarificationUsesExplicitOuterRefAndClosedWireNullAnswer() =
         runBlocking {
             val socket = mockk<WebSocket>(relaxed = true)

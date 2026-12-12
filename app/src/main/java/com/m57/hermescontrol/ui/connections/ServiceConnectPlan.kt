@@ -5,6 +5,10 @@ import com.m57.hermescontrol.data.model.McpServer
 
 /** What "〇〇に進む" does for one service. Decided only from what the server reports. */
 internal sealed interface ServiceConnectPlan {
+    data class Hosted(
+        val slug: String,
+    ) : ServiceConnectPlan
+
     /** Gmail: native Google account picker, then the server stores the grant. */
     data object GoogleAccount : ServiceConnectPlan
 
@@ -53,10 +57,21 @@ internal fun serviceConnectPlan(
 ): ServiceConnectPlan {
     service.oauthServer(servers)?.let { return ServiceConnectPlan.SignIn(it) }
     when (service.accountCapability) {
-        AccountCapability.GOOGLE_MULTI_ACCOUNT -> return ServiceConnectPlan.GoogleAccount
-        AccountCapability.GOOGLE_WORKSPACE_FALLBACK -> if (googleWorkspaceReady) return ServiceConnectPlan.GoogleWorkspace
-        AccountCapability.SLACK_NATIVE -> return ServiceConnectPlan.SlackLogin
-        AccountCapability.NONE -> Unit
+        AccountCapability.GOOGLE_MULTI_ACCOUNT -> {
+            return ServiceConnectPlan.GoogleAccount
+        }
+
+        AccountCapability.GOOGLE_WORKSPACE_FALLBACK -> {
+            if (googleWorkspaceReady) return ServiceConnectPlan.GoogleWorkspace
+        }
+
+        AccountCapability.SLACK_NATIVE -> {
+            return ServiceConnectPlan.SlackLogin
+        }
+
+        AccountCapability.NONE -> {
+            Unit
+        }
     }
     val matched = servers.filter(service::matches)
     val entry =

@@ -70,6 +70,7 @@ enum class ConnectionStatus {
 object HermesWsClient {
     private const val TAG = "HermesWsClient"
     private const val DISPLAY_RPC_PREFIX = "mobile-display-"
+    private const val CONNECTOR_RPC_PREFIX = "mobile-connector-"
 
     // ── Backoff settings ─────────────────────────────────────────────────
 
@@ -1076,12 +1077,37 @@ object HermesWsClient {
             REQUEST_TIMEOUT_MS,
         ).await()
 
+    /** Account-level connector responses contain private sign-in links. Never queue or broadcast them. */
+    internal suspend fun connectorRequest(
+        scope: ConnectionScope,
+        method: String,
+        params: Map<String, Any>,
+    ): Map<*, *> {
+        require(
+            method in
+                setOf(
+                    "connectors.list",
+                    "connectors.catalog",
+                    "connectors.tools",
+                    "connectors.connect",
+                    "connectors.policy.get",
+                    "connectors.policy.set",
+                    "connectors.operation.status",
+                ),
+        )
+        require(scope.serverProfileId == null || scope.serverProfileId == AuthManager.DEFAULT_PROFILE_ID)
+        val result = requestFixedScope(scope, method, params, 20_000L, connector = true).await()
+        check(matchesCurrentScope(scope))
+        return (result as JsonElement).toAny() as Map<*, *>
+    }
+
     private fun requestFixedScope(
         scope: ConnectionScope,
         method: String,
         params: Map<String, Any>,
         timeoutMs: Long,
         displayConnection: DisplayConnection? = null,
+        connector: Boolean = false,
     ): CompletableDeferred<Any?> =
         synchronized(outboundLock) {
             val result = CompletableDeferred<Any?>()
@@ -1092,10 +1118,17 @@ object HermesWsClient {
                 return@synchronized result
             }
             val sequence = requestId.incrementAndGet()
-            val id = if (displayConnection == null) sequence.toString() else "$DISPLAY_RPC_PREFIX$sequence"
+            val id =
+                when {
+                    connector -> "$CONNECTOR_RPC_PREFIX$sequence"
+                    displayConnection != null -> "$DISPLAY_RPC_PREFIX$sequence"
+                    else -> sequence.toString()
+                }
             val fixedParams =
                 params.toMutableMap().apply {
-                    if (displayConnection == null) {
+                    if (connector) {
+                        put("profile", AuthManager.DEFAULT_PROFILE_ID)
+                    } else if (displayConnection == null) {
                         remove("profile")
                         scope.serverProfileId?.let { put("profile", it) }
                     }
@@ -2036,6 +2069,14 @@ object HermesWsClient {
                     // This preserves integer/float type fidelity needed by callers
                     // that re-deserialize the result into typed data classes.
                     val rpcId = rpc.id
+                    if (rpcId?.startsWith(CONNECTOR_RPC_PREFIX) == true) {
+                        resolvePending(
+                            rpcId,
+                            rpc.result,
+                            rpc.error?.let { JsonRpcError(it.code, "Connector unavailable") },
+                        )
+                        return
+                    }
                     if (rpcId?.startsWith(DISPLAY_RPC_PREFIX) == true) {
                         // Observe replies contain a private ticket and viewer ID. Only the waiter
                         // may see them, including when a late reply has no waiter anymore.

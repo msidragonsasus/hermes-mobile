@@ -86,4 +86,8 @@
     <string name="screen_settings">アプリの設定</string>
     <string name="management_bro">bro</string>
     <string name="management_bro_desc">未接続。接続状態と設定</string>
+    <string name="connectors_explore">コネクタを探す</string>
+    <string name="connectors_official">公式コネクタ</string>
+    <string name="connectors_enabled">有効なコネクタ</string>
+    <string name="connectors_other">その他の接続方法</string>
 </resources>
