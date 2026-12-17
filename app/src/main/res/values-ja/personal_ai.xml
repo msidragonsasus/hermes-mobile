@@ -13,6 +13,11 @@
     <string name="draft_add_queue">キューに追加</string>
     <string name="draft_edit_queued">キューから戻して編集</string>
     <string name="draft_cancel_queue">送信待ちを取り消す</string>
+    <string name="draft_inline_sending">送信中…</string>
+    <string name="draft_inline_cancel">送信中止</string>
+    <string name="draft_inline_unknown">届いた可能性があります</string>
+    <string name="draft_inline_retry">再送</string>
+    <string name="draft_inline_remove">削除</string>
     <string name="draft_queue_placeholder">次に送るメッセージ…</string>
     <string name="draft_steer">今の実行に追加</string>
     <string name="draft_sending">送信の準備・確認中</string>

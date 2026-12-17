@@ -1665,7 +1665,7 @@ class ChatViewModelTest {
             vm.sendMessage("")
             advanceUntilIdle()
             val unsent = fakeDraftStore.drafts.value.single()
-            assertEquals(DraftState.DRAFT, unsent.state)
+            assertEquals(DraftState.QUEUED, unsent.state)
             assertEquals(listOf(ref), RichAnswerPrompt.displayText(unsent.text).companyDataRefs)
             assertTrue(
                 vm.uiState.value.pendingCompanyDataRefs
@@ -1706,7 +1706,7 @@ class ChatViewModelTest {
         vm.sendMessage("definitely unsent")
         advanceUntilIdle()
         val unsent = fakeDraftStore.drafts.value.single()
-        assertEquals(DraftState.DRAFT, unsent.state)
+        assertEquals(DraftState.QUEUED, unsent.state)
         assertTrue(
             vm.uiState.value.messages
                 .none { it.content == unsent.text },
@@ -2445,6 +2445,7 @@ class ChatViewModelTest {
         runTest {
             val (vm, session) = createViewModelWithSession()
             vm.sendMessage("Synthetic approval boundary")
+            advanceUntilIdle()
             emitEvent(WsEvent.MessageStart(session))
             repeat(2) { emitEvent(WsEvent.MessageInterim("A", alreadyStreamed = false, session)) }
             runCurrent()
@@ -5073,10 +5074,9 @@ class ChatViewModelTest {
         }
 
     @Test
-    fun queue_restartRequiresReviewWithoutChangingSavedIntentOrUnknownSends() =
+    fun queue_restartPreservesQueuedIntentAndSendsOnIdleWithoutReplayingUnknown() =
         runTest {
             val originalScope = fakeSubmission.scope
-            val attachment = Attachment("content://retained", "retained.txt", "text/plain", 12L)
             val queued =
                 OutgoingDraft(
                     "retained-queue",
@@ -5084,7 +5084,7 @@ class ChatViewModelTest {
                     "session-123",
                     null,
                     "Retained request",
-                    listOf(attachment),
+                    emptyList(),
                     100L,
                     DraftState.QUEUED,
                     queued = true,
@@ -5094,28 +5094,20 @@ class ChatViewModelTest {
             fakeDraftStore.save(unknown)
             fakeSubmission.scope = originalScope.copy(processId = "restarted-process", generation = 2)
             val (vm, session) = createViewModelWithSession()
-            val projected =
-                vm.uiState.value.outgoingDrafts
-                    .first { it.id == queued.id }
-            assertEquals(queued.copy(state = DraftState.DRAFT, queued = false), projected)
+            verify(exactly = 1) { HermesWsClient.sendMessage(session, "Retained request", any(), true) }
             assertEquals(
-                unknown,
-                vm.uiState.value.outgoingDrafts
-                    .first { it.id == unknown.id },
+                listOf(unknown),
+                vm.uiState.value.outgoingDrafts,
             )
             emitEvent(WsEvent.MessageStart(session))
             emitEvent(WsEvent.MessageDone(session))
             advanceUntilIdle()
-            verify(exactly = 0) { HermesWsClient.sendMessage(any(), any(), any(), any()) }
-            assertEquals(listOf(queued, unknown), fakeDraftStore.drafts.value)
-            vm.restoreDraft(queued.id)
-            advanceUntilIdle()
-            assertEquals(queued.text, vm.uiState.value.composerTextToRestore)
-            assertEquals(queued.attachments, vm.uiState.value.pendingAttachments)
+            verify(exactly = 1) { HermesWsClient.sendMessage(any(), any(), any(), any()) }
+            assertEquals(listOf(unknown), fakeDraftStore.drafts.value)
         }
 
     @Test
-    fun queue_reconnectRequiresExplicitRequeueThenSendsExactlyOnce() =
+    fun queue_reconnectAutoSendsQueuedPromptExactlyOnceAfterIdleAck() =
         runTest {
             val (vm, session) = createViewModelWithSession()
             stubEmptySessionRests(session)
@@ -5123,7 +5115,6 @@ class ChatViewModelTest {
             runCurrent()
             vm.sendMessage("/queue Review after reconnect")
             advanceUntilIdle()
-            val saved = fakeDraftStore.drafts.value.single()
             val requests = captureRecoveryResumes()
             fakeSubmission.scope = fakeSubmission.scope.copy(generation = 2)
             fakeSubmission.ready = false
@@ -5135,21 +5126,36 @@ class ChatViewModelTest {
             runCurrent()
             recoveryAck(requests.last(), false)
             advanceUntilIdle()
-            assertEquals(
-                DraftState.DRAFT,
-                vm.uiState.value.outgoingDrafts
-                    .single()
-                    .state,
-            )
-            assertEquals(saved, fakeDraftStore.drafts.value.single())
-            verify(exactly = 0) { HermesWsClient.sendMessage(any(), any(), any(), any()) }
             assertFalse(vm.uiState.value.isLoading)
-            vm.queueDraft(saved.id)
-            advanceUntilIdle()
-            vm.queueDraft(saved.id)
-            advanceUntilIdle()
             verify(exactly = 1) { HermesWsClient.sendMessage(any(), "Review after reconnect", any(), true) }
             assertTrue(fakeDraftStore.drafts.value.isEmpty())
+        }
+
+    @Test
+    fun queue_cancelOutgoingDraftRemovesPendingQueueItemBeforeSend() =
+        runTest {
+            val (vm, session) = createViewModelWithSession()
+            emitEvent(WsEvent.MessageStart(session))
+            runCurrent()
+            vm.sendMessage("First queued")
+            vm.sendMessage("Cancel this one")
+            advanceUntilIdle()
+            assertEquals(listOf("First queued", "Cancel this one"), vm.uiState.value.outgoingDrafts.map { it.text })
+            val cancelId = vm.uiState.value.outgoingDrafts[1].id
+            vm.cancelOutgoingDraft(cancelId)
+            advanceUntilIdle()
+            assertEquals(listOf("First queued"), vm.uiState.value.outgoingDrafts.map { it.text })
+            emitEvent(WsEvent.MessageComplete("Done", session))
+            emitEvent(WsEvent.MessageDone(session))
+            advanceUntilIdle()
+            verify(exactly = 1) { HermesWsClient.sendMessage(session, "First queued", any(), true) }
+            verify(exactly = 0) { HermesWsClient.sendMessage(any(), "Cancel this one", any(), any()) }
+            assertTrue(fakeDraftStore.drafts.value.isEmpty())
+            assertTrue(
+                vm.uiState.value.messages
+                    .filter { it.role == MessageRole.USER }
+                    .all { it.pendingDraftId == null },
+            )
         }
 
     @Test
@@ -5381,7 +5387,7 @@ class ChatViewModelTest {
         }
 
     @Test
-    fun queue_offlineNewConversationSurvivesRestartAndBindsOnlyAfterExplicitConfirmation() =
+    fun queue_offlineNewConversationSurvivesRestartAndAutoSendsAfterSessionCreate() =
         runTest {
             fakeSubmission.ready = false
             val old = createViewModel()
@@ -5418,32 +5424,15 @@ class ChatViewModelTest {
                 ),
             )
             advanceUntilIdle()
-            verify(exactly = 0) { HermesWsClient.sendMessage(any(), "Saved before connecting", any(), any()) }
-            assertEquals(saved, fakeDraftStore.drafts.value.single())
-            assertEquals(
-                DraftState.DRAFT,
-                recreated.uiState.value.outgoingDrafts
-                    .single()
-                    .state,
-            )
             assertEquals("fresh-storage", recreated.uiState.value.currentSessionId)
-            recreated.queueDraft(saved.id)
-            runCurrent()
-            emitEvent(
-                WsEvent.RpcResult(
-                    createId,
-                    mapOf("session_id" to "confirmed-runtime", "stored_session_id" to "confirmed-storage"),
-                ),
-            )
-            advanceUntilIdle()
             verify(
                 exactly = 1,
-            ) { HermesWsClient.sendMessage("confirmed-runtime", "Saved before connecting", any(), true) }
+            ) { HermesWsClient.sendMessage("fresh-runtime", "Saved before connecting", any(), true) }
             assertTrue(fakeDraftStore.drafts.value.isEmpty())
         }
 
     @Test
-    fun queue_recreatedConversationDoesNotRebindStaleAuthorizationToANewSession() =
+    fun queue_recreatedConversationRebindsAndDrainsQueuedPromptsInFifoOrder() =
         runTest {
             val (vm, _) = createViewModelWithSession()
             fakeSubmission.scope = fakeSubmission.scope.copy(generation = 2)
@@ -5473,30 +5462,13 @@ class ChatViewModelTest {
                 ),
             )
             advanceUntilIdle()
-            verify(exactly = 0) { HermesWsClient.sendMessage(any(), "Before reconnect", any(), any()) }
-            verify(exactly = 1) { HermesWsClient.sendMessage("new-runtime", "During reconnect", any(), true) }
-            assertEquals(
-                "session-123",
-                fakeDraftStore.drafts.value
-                    .single()
-                    .savedSessionId,
-            )
+            verify(exactly = 1) { HermesWsClient.sendMessage("new-runtime", "Before reconnect", any(), true) }
+            verify(exactly = 0) { HermesWsClient.sendMessage("new-runtime", "During reconnect", any(), any()) }
             emitEvent(WsEvent.MessageStart("new-runtime"))
             emitEvent(WsEvent.MessageDone("new-runtime"))
             advanceUntilIdle()
             verify(exactly = 1) { HermesWsClient.sendMessage("new-runtime", "During reconnect", any(), true) }
-            assertEquals(
-                "Before reconnect",
-                fakeDraftStore.drafts.value
-                    .single()
-                    .text,
-            )
-            assertEquals(
-                DraftState.DRAFT,
-                vm.uiState.value.outgoingDrafts
-                    .single()
-                    .state,
-            )
+            assertTrue(fakeDraftStore.drafts.value.isEmpty())
         }
 
     @Test
@@ -5863,7 +5835,7 @@ class ChatViewModelTest {
         }
 
     @Test
-    fun draft_offlineSurvivesRecreationAndReconnectWithoutSending() =
+    fun draft_offlineSurvivesRecreationAndAutoSendsAfterReconnectOrCanBeCanceled() =
         runTest {
             val (vm, _) = createViewModelWithSession()
             fakeSubmission.ready = false
@@ -5884,18 +5856,17 @@ class ChatViewModelTest {
             val recreated = createViewModel()
             advanceUntilIdle()
             assertEquals(
-                stored.copy(state = DraftState.DRAFT, queued = false),
+                stored,
                 recreated.uiState.value.outgoingDrafts
                     .single(),
             )
+            recreated.cancelOutgoingDraft(stored.id)
+            advanceUntilIdle()
             fakeSubmission.ready = true
             emitEvent(WsEvent.GatewayReady(null))
             advanceUntilIdle()
             verify(exactly = 0) { HermesWsClient.sendMessage(any(), any(), any(), any()) }
-            recreated.restoreDraft(stored.id)
-            advanceUntilIdle()
-            assertEquals(stored.text, recreated.uiState.value.composerTextToRestore)
-            verify(exactly = 0) { HermesWsClient.sendMessage(any(), any(), any(), any()) }
+            assertTrue(fakeDraftStore.drafts.value.isEmpty())
         }
 
     @Test
@@ -5954,7 +5925,7 @@ class ChatViewModelTest {
             advanceUntilIdle()
             val stored = fakeDraftStore.drafts.value.single()
             assertEquals(originalScope, stored.scope)
-            assertEquals(DraftState.DRAFT, stored.state)
+            assertEquals(DraftState.QUEUED, stored.state)
             verify(exactly = 0) { HermesWsClient.sendMessage(any(), any(), any(), any()) }
             vm.restoreDraft(stored.id)
             vm.discardDraft(stored.id)
@@ -13097,7 +13068,7 @@ class ChatViewModelTest {
             advanceUntilIdle()
             assertFalse(vm.uiState.value.responseStatusUnknown)
             assertEquals(
-                DraftState.DRAFT,
+                DraftState.QUEUED,
                 fakeDraftStore.drafts.value
                     .single()
                     .state,
@@ -13159,6 +13130,7 @@ class ChatViewModelTest {
         runTest {
             val (vm, sessionId) = createViewModelWithSession()
             vm.sendMessage("進めて")
+            advanceUntilIdle()
             emitEvent(WsEvent.MessageStart(sessionId))
             emitEvent(WsEvent.MessageToken("まず確認します。", sessionId))
             advanceUntilIdle()
@@ -13201,6 +13173,7 @@ class ChatViewModelTest {
         runTest {
             val (vm, sessionId) = createViewModelWithSession()
             vm.sendMessage("調べて")
+            advanceUntilIdle()
             emitEvent(WsEvent.MessageStart(sessionId))
             emitEvent(WsEvent.MessageInterim("検索します。", alreadyStreamed = false, sessionId))
             emitEvent(WsEvent.MessageInterim("検索します。", alreadyStreamed = false, sessionId))
@@ -13227,6 +13200,7 @@ class ChatViewModelTest {
         runTest {
             val (vm, sessionId) = createViewModelWithSession()
             vm.sendMessage("調べて")
+            advanceUntilIdle()
             emitEvent(WsEvent.MessageStart(sessionId))
             emitEvent(WsEvent.MessageInterim("検索します。", alreadyStreamed = false, sessionId))
             emitEvent(WsEvent.MessageInterim("検索します。", alreadyStreamed = false, sessionId))
@@ -13345,6 +13319,7 @@ class ChatViewModelTest {
         runTest {
             val (vm, sessionId) = createViewModelWithSession()
             vm.sendMessage("一")
+            advanceUntilIdle()
             emitEvent(WsEvent.MessageStart(sessionId))
             emitEvent(WsEvent.MessageDone(sessionId))
             emitEvent(WsEvent.MessageComplete("", sessionId))
@@ -13357,6 +13332,7 @@ class ChatViewModelTest {
             assertFalse(vm.uiState.value.isAgentTyping)
 
             vm.sendMessage("二")
+            advanceUntilIdle()
             emitEvent(WsEvent.MessageStart(sessionId))
             emitEvent(WsEvent.ReasoningDelta("plan", sessionId))
             advanceUntilIdle()
@@ -13406,6 +13382,7 @@ class ChatViewModelTest {
                 assertFalse(reason, vm.uiState.value.isAgentTyping)
             }
             vm.sendMessage("一")
+            advanceUntilIdle()
             emitEvent(WsEvent.MessageStart(sessionId))
             emitEvent(WsEvent.MessageToken("答え", sessionId))
             emitEvent(WsEvent.MessageComplete("答え", sessionId))
@@ -15617,78 +15594,59 @@ class ChatViewModelTest {
         }
 
     @Test
-    fun busyFollowUp_queuedReply_syncCurrentSession_doesNotDuplicateAssistantBubble_legacyAck() =
-        runTest { queuedReplySync(legacyAck = true) }
-
-    @Test
-    fun busyFollowUp_queuedReply_syncCurrentSession_doesNotDuplicateAssistantBubble_incompleteReceipt() =
-        runTest { queuedReplySync(legacyAck = false) }
-
-    @Test
-    fun busyTranscript_legacyQueueWithTool_keepsDistinctIdenticalHistoryPromptOnSyncAndResume() =
-        runTest { queuedTranscriptWithTool(demotedRedirect = false) }
-
-    @Test
     fun busyTranscript_demotedRedirectRunsAsSeparateQueuedTurn() =
-        runTest { queuedTranscriptWithTool(demotedRedirect = true) }
-
-    private suspend fun TestScope.queuedTranscriptWithTool(demotedRedirect: Boolean) {
-        val (vm, session) = startReplyBeforeFollowUp()
-        val question = "Busy follow-up"
-        val answer = "Follow-up answered"
-        if (demotedRedirect) {
+        runTest {
+            val (vm, session) = startReplyBeforeFollowUp()
+            val question = "Busy follow-up"
+            val answer = "Follow-up answered"
             fakeSubmission.nextPromptResult = SubmissionResult.Confirmed("rpc-demoted", PromptAcceptance.QUEUED)
             vm.sendMessage(question, steer = true)
             advanceUntilIdle()
             verify(exactly = 1) { HermesWsClient.sendRedirect(session, question, any()) }
-        } else {
-            sendServerFollowUp(vm, question, legacyAck = true)
-            verify(exactly = 1) { HermesWsClient.sendMessage(session, question, any(), true) }
-        }
-        val predecessor = predecessorCompletion(session)
-        emitEvent(predecessor.copy(persistedTurn = predecessor.persistedTurn!!.copy(userRowIds = listOf(10L))))
-        emitEvent(WsEvent.MessageStart(session))
-        emitEvent(WsEvent.MessageToken(answer, session))
-        emitEvent(
-            WsEvent.MessageComplete(
-                answer,
-                session,
-                persistedTurn =
-                    PersistedTurn(
-                        rowIds = listOf(20L, 21L, 22L, 23L),
-                        complete = true,
-                        userRowId = 20L,
-                        userRowIds = listOf(20L),
-                        finalAssistantRowId = 23L,
-                    ),
-            ),
-        )
-        advanceUntilIdle()
-
-        assertBusyTranscriptThroughResume(
-            vm,
-            session,
-            listOf(
-                historyRow(10, "user", "Check prerequisites"),
-                historyRow(11, "assistant", "Prerequisites checked"),
-                historyRow(20, "user", question),
-                historyRow(21, "assistant", "").copy(
-                    tool_calls =
-                        kotlinx.serialization.json.Json.parseToJsonElement(
-                            """[{"id":"busy-tool","type":"function","function":{"name":"terminal","arguments":"{}"}}]""",
+            val predecessor = predecessorCompletion(session)
+            emitEvent(predecessor.copy(persistedTurn = predecessor.persistedTurn!!.copy(userRowIds = listOf(10L))))
+            emitEvent(WsEvent.MessageStart(session))
+            emitEvent(WsEvent.MessageToken(answer, session))
+            emitEvent(
+                WsEvent.MessageComplete(
+                    answer,
+                    session,
+                    persistedTurn =
+                        PersistedTurn(
+                            rowIds = listOf(20L, 21L, 22L, 23L),
+                            complete = true,
+                            userRowId = 20L,
+                            userRowIds = listOf(20L),
+                            finalAssistantRowId = 23L,
                         ),
                 ),
-                historyRow(22, "tool", "Stored tool result").copy(tool_call_id = "busy-tool"),
-                historyRow(23, "assistant", answer).copy(reasoning_text = JsonPrimitive("Stored reasoning")),
-                historyRow(30, "user", question),
-                historyRow(31, "assistant", "Independent reply"),
-            ),
-            listOf("Check prerequisites", "Prerequisites checked", question, answer, question, "Independent reply"),
-        ) { state ->
-            assertEquals(1, state.messages.count { it.toolCallId == "busy-tool" })
-            assertEquals("Stored reasoning", state.messages.single { it.content == answer }.reasoningText)
+            )
+            advanceUntilIdle()
+
+            assertBusyTranscriptThroughResume(
+                vm,
+                session,
+                listOf(
+                    historyRow(10, "user", "Check prerequisites"),
+                    historyRow(11, "assistant", "Prerequisites checked"),
+                    historyRow(20, "user", question),
+                    historyRow(21, "assistant", "").copy(
+                        tool_calls =
+                            kotlinx.serialization.json.Json.parseToJsonElement(
+                                """[{"id":"busy-tool","type":"function","function":{"name":"terminal","arguments":"{}"}}]""",
+                            ),
+                    ),
+                    historyRow(22, "tool", "Stored tool result").copy(tool_call_id = "busy-tool"),
+                    historyRow(23, "assistant", answer).copy(reasoning_text = JsonPrimitive("Stored reasoning")),
+                    historyRow(30, "user", question),
+                    historyRow(31, "assistant", "Independent reply"),
+                ),
+                listOf("Check prerequisites", "Prerequisites checked", question, answer, question, "Independent reply"),
+            ) { state ->
+                assertEquals(1, state.messages.count { it.toolCallId == "busy-tool" })
+                assertEquals("Stored reasoning", state.messages.single { it.content == answer }.reasoningText)
+            }
         }
-    }
 
     @Test
     fun busyTranscript_redirectWithPartialAssistantSyncsAndResumes() =
@@ -15811,68 +15769,6 @@ class ChatViewModelTest {
         )
     }
 
-    private suspend fun TestScope.queuedReplySync(legacyAck: Boolean) {
-        val (vm, session) = startReplyBeforeFollowUp()
-        val question = "Install now"
-        val answer = "Installation completed"
-        sendServerFollowUp(vm, question, legacyAck)
-        emitEvent(predecessorCompletion(session))
-        emitEvent(WsEvent.MessageStart(session))
-        emitEvent(WsEvent.MessageToken(answer, session))
-        emitEvent(WsEvent.MessageComplete(answer, session, persistedTurn = if (legacyAck) null else followUpReceipt()))
-        advanceUntilIdle()
-        assertTimelineReplyOnce(vm, question, answer)
-
-        if (!legacyAck) {
-            // A page can contain the addressed final before it contains the user root.
-            syncReplyHistory(vm, session, historyRow(21, "assistant", answer))
-            assertTimelineReplyOnce(vm, question, answer)
-        }
-        repeat(2) {
-            syncReplyHistory(
-                vm,
-                session,
-                historyRow(10, "user", "Check prerequisites"),
-                historyRow(11, "assistant", "Prerequisites checked"),
-                historyRow(20, "user", question),
-                historyRow(21, "assistant", answer),
-            )
-            assertTimelineReplyOnce(vm, question, answer)
-        }
-        assertTrue(vm.footerPayloads().none { it == answer })
-    }
-
-    @Test
-    fun busyFollowUp_earlyQueuedReply_whileStreaming_doesNotDuplicateLiveAndFinal() =
-        runTest {
-            val (vm, session) = startReplyBeforeFollowUp()
-            val question = "Install early"
-            val answer = "Installation completed early"
-            sendServerFollowUp(vm, question, legacyAck = false)
-            emitEvent(WsEvent.MessageToken(answer, session))
-            advanceUntilIdle()
-            assertEquals(
-                answer,
-                vm.streamingState.value.streamingMessage
-                    ?.content,
-            )
-
-            emitEvent(WsEvent.MessageComplete(answer, session, persistedTurn = followUpReceipt()))
-            advanceUntilIdle()
-            assertTimelineReplyOnce(vm, question, answer)
-            assertTrue("The predecessor can still complete", vm.uiState.value.isAgentTyping)
-
-            emitEvent(predecessorCompletion(session))
-            advanceUntilIdle()
-            syncReplyHistory(vm, session, historyRow(21, "assistant", answer))
-            assertTimelineReplyOnce(vm, question, answer)
-            val turns = groupIntoTurnsWithStreaming(vm.uiState.value.messages, null, vm.uiState.value.responseLedger)
-            val predecessor = turns.indexOfFirst { it is ChatTurn.User && it.message.content == "Check prerequisites" }
-            val followUp = turns.indexOfFirst { it is ChatTurn.User && it.message.content == question }
-            assertEquals(listOf("Prerequisites checked"), (turns[predecessor + 1] as ChatTurn.Agent).prose())
-            assertEquals(listOf(answer), (turns[followUp + 1] as ChatTurn.Agent).prose())
-        }
-
     @Test
     fun uncorrelatedComplete_afterStreaming_syncCurrentSession_doesNotRenderLiveAndCanonicalTogether() =
         runTest { uncorrelatedReplySync(replayedPredecessor = false) }
@@ -15985,29 +15881,6 @@ class ChatViewModelTest {
                 ),
         )
 
-    private suspend fun TestScope.sendServerFollowUp(
-        vm: ChatViewModel,
-        question: String,
-        legacyAck: Boolean,
-    ) {
-        fakeSubmission.nextPromptResult =
-            SubmissionResult.Confirmed(
-                "rpc-B",
-                PromptAcceptance.QUEUED,
-                if (legacyAck) null else PromptEvidence(userRowId = 20L),
-            )
-        vm.sendMessage(question)
-        advanceUntilIdle()
-        assertTrue(
-            vm.uiState.value.responseLedger.responses
-                .last()
-                .serverFollowUp,
-        )
-    }
-
-    private fun followUpReceipt() =
-        PersistedTurn(userRowId = 20L, finalAssistantRowId = 21L, rowIds = listOf(21L), complete = false)
-
     private fun historyRow(
         id: Int,
         role: String,
@@ -16064,7 +15937,7 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun busyFollowUp_displaysImmediatelyWithoutQueueAndIsolatesAAndBAnswers() =
+    fun busyFollowUp_queuesLocallyAndDrainsAfterActiveReplyCompletes() =
         runTest {
             val (vm, session) = createViewModelWithSession()
             fakeSubmission.nextPromptResult =
@@ -16080,32 +15953,25 @@ class ChatViewModelTest {
             emitEvent(WsEvent.MessageInterim("Aの途中経過", false, session))
             advanceUntilIdle()
 
-            // Send separate topic B while A is still processing.
-            fakeSubmission.nextPromptResult =
-                SubmissionResult.Confirmed(
-                    "rpc-B",
-                    com.m57.hermescontrol.domain.hermes.PromptAcceptance.QUEUED,
-                    com.m57.hermescontrol.domain.hermes
-                        .PromptEvidence(userRowId = 20L, submissionId = "sub-B"),
-                )
+            // Ordinary sends while A is running enter the durable queue so the user sees them inline and can cancel.
             vm.sendMessage("別件Bの質問")
             advanceUntilIdle()
 
-            // B is immediately shown in the same chat, no wait-queue draft remains, and A is not interrupted.
-            assertTrue(
-                vm.uiState.value.messages
-                    .any { it.role == MessageRole.USER && it.content == "別件Bの質問" },
-            )
-            assertTrue(
-                vm.uiState.value.outgoingDrafts
-                    .isEmpty(),
-            )
+            assertEquals(listOf("別件Bの質問"), vm.uiState.value.outgoingDrafts.map { it.text })
+            assertEquals(DraftState.QUEUED, vm.uiState.value.outgoingDrafts.single().state)
             assertTrue(vm.uiState.value.isAgentTyping)
-            verify(exactly = 1) { HermesWsClient.sendMessage(session, "別件Bの質問", any(), true) }
+            verify(exactly = 0) { HermesWsClient.sendMessage(session, "別件Bの質問", any(), any()) }
             verify(exactly = 0) { HermesWsClient.sendRedirect(any(), any(), any()) }
             verify(exactly = 0) { HermesWsClient.send(WsMethods.SESSION_INTERRUPT, any(), any()) }
 
-            // Late interim + final answer for A arriving AFTER B must anchor under A, never under B.
+            // Once A finishes, B drains automatically and anchors its own reply after A's reply.
+            fakeSubmission.nextPromptResult =
+                SubmissionResult.Confirmed(
+                    "rpc-B",
+                    com.m57.hermescontrol.domain.hermes.PromptAcceptance.STREAMING,
+                    com.m57.hermescontrol.domain.hermes
+                        .PromptEvidence(userRowId = 20L, submissionId = "sub-B"),
+                )
             emitEvent(WsEvent.MessageInterim("Aの追加作業", false, session))
             emitEvent(
                 WsEvent.MessageComplete(
@@ -16123,36 +15989,9 @@ class ChatViewModelTest {
             )
             advanceUntilIdle()
 
-            val turnsAfterA =
-                com.m57.hermescontrol.ui.chat.fullbleed
-                    .groupIntoTurns(
-                        vm.uiState.value.messages.filterNot {
-                            it.role == MessageRole.SYSTEM &&
-                                it.content == "Session created"
-                        },
-                        vm.uiState.value.responseLedger,
-                    )
-            assertEquals(
-                "Unexpected turns: $turnsAfterA | ledger=${vm.uiState.value.responseLedger.responses}",
-                3,
-                turnsAfterA.size,
-            )
-            assertEquals(
-                "Aの重い依頼",
-                (turnsAfterA[0] as com.m57.hermescontrol.ui.chat.fullbleed.ChatTurn.User).message.content,
-            )
-            val agentAProse =
-                (turnsAfterA[1] as com.m57.hermescontrol.ui.chat.fullbleed.ChatTurn.Agent)
-                    .entries
-                    .filterIsInstance<com.m57.hermescontrol.ui.chat.fullbleed.AgentEntry.Prose>()
-                    .map { it.message.content }
-            assertEquals(listOf("Aの途中経過", "Aの追加作業", "Aの最終回答"), agentAProse)
-            assertEquals(
-                "別件Bの質問",
-                (turnsAfterA[2] as com.m57.hermescontrol.ui.chat.fullbleed.ChatTurn.User).message.content,
-            )
+            verify(exactly = 1) { HermesWsClient.sendMessage(session, "別件Bの質問", any(), true) }
+            assertTrue(vm.uiState.value.outgoingDrafts.isEmpty())
 
-            // Server picks up B at the turn boundary: B's reply anchors strictly under B.
             emitEvent(WsEvent.MessageStart(session))
             emitEvent(
                 WsEvent.MessageComplete(
@@ -16180,6 +16019,16 @@ class ChatViewModelTest {
                         vm.uiState.value.responseLedger,
                     )
             assertEquals(4, turnsAfterB.size)
+            val agentAProse =
+                (turnsAfterB[1] as com.m57.hermescontrol.ui.chat.fullbleed.ChatTurn.Agent)
+                    .entries
+                    .filterIsInstance<com.m57.hermescontrol.ui.chat.fullbleed.AgentEntry.Prose>()
+                    .map { it.message.content }
+            assertEquals(listOf("Aの途中経過", "Aの追加作業", "Aの最終回答"), agentAProse)
+            assertEquals(
+                "別件Bの質問",
+                (turnsAfterB[2] as com.m57.hermescontrol.ui.chat.fullbleed.ChatTurn.User).message.content,
+            )
             val agentBProse =
                 (turnsAfterB[3] as com.m57.hermescontrol.ui.chat.fullbleed.ChatTurn.Agent)
                     .entries
@@ -16189,137 +16038,44 @@ class ChatViewModelTest {
         }
 
     @Test
-    fun busyFollowUp_earlyCorrelatedReplyForBStaysUnderBWhileAContinues() =
+    fun busyFollowUp_multipleIdenticalSendsQueueInFifoAndSupportCancel() =
         runTest {
-            val (vm, session) = createViewModelWithSession()
-            fakeSubmission.nextPromptResult =
-                SubmissionResult.Confirmed(
-                    "rpc-A",
-                    com.m57.hermescontrol.domain.hermes.PromptAcceptance.STREAMING,
-                    com.m57.hermescontrol.domain.hermes
-                        .PromptEvidence(userRowId = 10L, submissionId = "sub-A"),
-                )
-            vm.sendMessage("重い調査A")
+            val (vm, session) = startReplyBeforeFollowUp()
+            vm.sendMessage("more")
             advanceUntilIdle()
-            emitEvent(WsEvent.MessageStart(session))
-            emitEvent(WsEvent.MessageInterim("Aをバックグラウンド実行中", false, session))
+            vm.sendMessage("more")
             advanceUntilIdle()
+            val queued = vm.uiState.value.outgoingDrafts
+            assertEquals(listOf("more", "more"), queued.map { it.text })
+            assertTrue(queued.all { it.state == DraftState.QUEUED })
 
-            fakeSubmission.nextPromptResult =
-                SubmissionResult.Confirmed(
-                    "rpc-B",
-                    com.m57.hermescontrol.domain.hermes.PromptAcceptance.QUEUED,
-                    com.m57.hermescontrol.domain.hermes
-                        .PromptEvidence(userRowId = 20L, submissionId = "sub-B"),
-                )
-            val acceptB = CompletableDeferred<Unit>()
-            fakeSubmission.beforePrompt = { acceptB.await() }
-            vm.sendMessage("軽い質問B")
-            runCurrent()
-            assertTrue(
-                vm.uiState.value.messages
-                    .any { it.role == MessageRole.USER && it.content == "軽い質問B" },
-            )
-
-            // B returns early while A is still active, even before its admission ACK.
-            emitEvent(
-                WsEvent.MessageComplete(
-                    text = "Bの即答",
-                    sessionId = session,
-                    persistedTurn =
-                        com.m57.hermescontrol.data.ws.PersistedTurn(
-                            userRowId = 20L,
-                            finalAssistantRowId = 21L,
-                            rowIds = listOf(20L, 21L),
-                            complete = true,
-                            submissionId = "sub-B",
-                        ),
-                ),
-            )
-            runCurrent()
-            assertTrue("A must remain active after B completes early", vm.uiState.value.isAgentTyping)
-            acceptB.complete(Unit)
+            vm.cancelOutgoingDraft(queued[1].id)
             advanceUntilIdle()
-            assertTrue(
-                vm.uiState.value.messages
-                    .any { it.content == "Bの即答" },
-            )
+            assertEquals(listOf(queued[0].id), vm.uiState.value.outgoingDrafts.map { it.id })
 
-            // A completes later and stays under A.
-            emitEvent(
-                WsEvent.MessageComplete(
-                    text = "Aの最終報告",
-                    sessionId = session,
-                    persistedTurn =
-                        com.m57.hermescontrol.data.ws.PersistedTurn(
-                            userRowId = 10L,
-                            finalAssistantRowId = 12L,
-                            rowIds = listOf(10L, 12L),
-                            complete = true,
-                            submissionId = "sub-A",
-                        ),
-                ),
-            )
+            emitEvent(predecessorCompletion(session))
             advanceUntilIdle()
-
-            val turns =
-                com.m57.hermescontrol.ui.chat.fullbleed
-                    .groupIntoTurns(
-                        vm.uiState.value.messages.filterNot {
-                            it.role == MessageRole.SYSTEM &&
-                                it.content == "Session created"
-                        },
-                        vm.uiState.value.responseLedger,
-                    )
-            assertEquals(4, turns.size)
-            assertEquals(
-                listOf("Aをバックグラウンド実行中", "Aの最終報告"),
-                (turns[1] as com.m57.hermescontrol.ui.chat.fullbleed.ChatTurn.Agent)
-                    .entries
-                    .filterIsInstance<com.m57.hermescontrol.ui.chat.fullbleed.AgentEntry.Prose>()
-                    .map { it.message.content },
-            )
-            assertEquals(
-                listOf("Bの即答"),
-                (turns[3] as com.m57.hermescontrol.ui.chat.fullbleed.ChatTurn.Agent)
-                    .entries
-                    .filterIsInstance<com.m57.hermescontrol.ui.chat.fullbleed.AgentEntry.Prose>()
-                    .map { it.message.content },
-            )
+            verify(exactly = 1) { HermesWsClient.sendMessage(session, "more", any(), true) }
+            assertTrue(vm.uiState.value.outgoingDrafts.isEmpty())
         }
 
     @Test
-    fun busyFollowUp_legacyQueueUsesSerialDisplayWithoutGrantingReplyAuthority() =
+    fun busyFollowUp_pendingDraftIdClearsOnConfirmation() =
         runTest {
             val (vm, session) = createViewModelWithSession()
-            vm.sendMessage("仕事A")
-            advanceUntilIdle()
-            emitEvent(WsEvent.MessageStart(session))
-            fakeSubmission.nextPromptResult =
-                SubmissionResult.Confirmed("legacy-queue", com.m57.hermescontrol.domain.hermes.PromptAcceptance.QUEUED)
-            vm.sendMessage("別件B")
-            advanceUntilIdle()
-            fakeSubmission.nextPromptResult = null
+            val gate = CompletableDeferred<Unit>()
+            fakeSubmission.beforePrompt = { gate.await() }
+            vm.sendMessage("送信確認テスト")
+            runCurrent()
+            val inFlight = vm.uiState.value.messages.single { it.content == "送信確認テスト" }
+            assertNotNull("In-flight queued bubble keeps pendingDraftId until confirmed", inFlight.pendingDraftId)
 
-            vm.sendMessage("/queue C")
-            emitEvent(WsEvent.MessageComplete("回答A", session))
-            emitEvent(WsEvent.MessageDone(session))
+            gate.complete(Unit)
             advanceUntilIdle()
-            assertFalse(vm.uiState.value.responseStatusUnknown)
-            verify(exactly = 0) { HermesWsClient.sendMessage(session, "C", any(), any()) }
-
-            emitEvent(WsEvent.MessageStart(session))
-            emitEvent(WsEvent.MessageComplete("回答B", session))
-            advanceUntilIdle()
-            val state = vm.uiState.value
-            val firstTwo = state.responseLedger.responses.take(2)
-            assertEquals(
-                listOf("回答A", "回答B"),
-                firstTwo.map { response -> state.messages.single { it.id in response.messageIds }.content },
-            )
-            assertTrue(firstTwo.all { it.authority.terminals.isEmpty() })
-            assertTrue(vm.footerPayloads().isEmpty())
-            verify(exactly = 1) { HermesWsClient.sendMessage(session, "C", any(), true) }
+            val confirmed = vm.uiState.value.messages.single { it.content == "送信確認テスト" }
+            assertNull("Confirmed bubble clears pendingDraftId", confirmed.pendingDraftId)
+            assertTrue(vm.uiState.value.outgoingDrafts.isEmpty())
+            verify(exactly = 1) { HermesWsClient.sendMessage(session, "送信確認テスト", any(), false) }
         }
 
     @Test
@@ -16347,7 +16103,8 @@ class ChatViewModelTest {
                 vm.uiState.value.messages
                     .any { it.role == MessageRole.ASSISTANT && it.content == "回答A" },
             )
-            assertTrue(vm.footerPayloads().isEmpty())
+            assertEquals(listOf("回答A"), vm.footerPayloads())
+            assertEquals(listOf("別件B"), vm.uiState.value.outgoingDrafts.map { it.text })
         }
 
     @Test
@@ -16370,317 +16127,6 @@ class ChatViewModelTest {
         }
 
     @Test
-    fun busySteer_acceptsIdenticalSendsAndKeepsBothWhenServerDrainsOneMergedTurn() =
-        runTest {
-            val (vm, session) = startReplyBeforeFollowUp()
-            val sends = mutableListOf<String>()
-            fakeSubmission.steer = { text ->
-                sends += text
-                SubmissionResult.Confirmed("steer-${sends.size}", PromptAcceptance.STEERED)
-            }
-            vm.sendMessage("more")
-            vm.sendMessage("more")
-            advanceUntilIdle()
-            assertEquals(listOf("more", "more"), sends)
-            assertEquals(
-                2,
-                vm.uiState.value.messages
-                    .count { it.displayKind == "steer" && it.content == "more" },
-            )
-            verify(exactly = 0) { HermesWsClient.sendMessage(session, "more", any(), any()) }
-            verify(exactly = 0) { HermesWsClient.sendRedirect(any(), any(), any()) }
-            verify(exactly = 0) { HermesWsClient.send(WsMethods.SESSION_INTERRUPT, any(), any()) }
-
-            val originalIds =
-                vm.uiState.value.messages
-                    .filter { it.content == "more" }
-                    .map { it.id }
-            val predecessor = predecessorCompletion(session)
-            emitEvent(predecessor.copy(persistedTurn = predecessor.persistedTurn!!.copy(userRowIds = listOf(10L))))
-            emitEvent(WsEvent.MessageStart(session))
-            emitEvent(WsEvent.MessageToken("Answered both", session))
-            emitEvent(
-                WsEvent.MessageComplete(
-                    "Answered both",
-                    session,
-                    persistedTurn =
-                        PersistedTurn(
-                            rowIds = listOf(12L, 13L),
-                            complete = true,
-                            userRowId = 12L,
-                            userRowIds = listOf(12L),
-                            finalAssistantRowId = 13L,
-                        ),
-                ),
-            )
-            advanceUntilIdle()
-            assertBusyTranscriptThroughResume(
-                vm,
-                session,
-                listOf(
-                    historyRow(10, "user", "Check prerequisites"),
-                    historyRow(11, "assistant", "Prerequisites checked"),
-                    historyRow(12, "user", "more\nmore"),
-                    historyRow(13, "assistant", "Answered both"),
-                ),
-                listOf("Check prerequisites", "Prerequisites checked", "more", "more", "Answered both"),
-            ) { state ->
-                assertEquals(originalIds, state.messages.filter { it.content == "more" }.map { it.id })
-            }
-        }
-
-    @Test
-    fun busySteer_unmatchedAfterIdleHistoryAllowsImmediateSend() =
-        runTest {
-            val (vm, session) = startReplyBeforeFollowUp()
-            acceptUnmatchedSteer(vm)
-            finishSteerWithMissingHistory(session)
-
-            vm.sendMessage("new input")
-            runCurrent()
-            verify(exactly = 1) { HermesWsClient.sendMessage(session, "new input", any(), false) }
-            assertTrue(
-                vm.uiState.value.outgoingDrafts
-                    .none { it.text == "new input" && it.state == DraftState.QUEUED },
-            )
-        }
-
-    @Test
-    fun busySteer_failedHistoryRetriesAndIdleReconnectReleasesQueuedSend() =
-        runTest {
-            val (vm, session) = startReplyBeforeFollowUp()
-            acceptUnmatchedSteer(vm)
-            val api = ApiClient.hermesApi
-            coEvery { api.getSessionMessages(session, any(), any(), any(), any()) } returns
-                Response.error(403, "History unavailable".toResponseBody())
-            emitEvent(predecessorCompletion(session))
-            runCurrent()
-            vm.sendMessage("after reconnect")
-            runCurrent()
-            vm.syncCurrentSession(includeSubagents = false)
-            runCurrent()
-            coVerify(exactly = 2) { api.getSessionMessages(session, any(), any(), any(), any()) }
-            verify(exactly = 0) { HermesWsClient.sendMessage(session, "after reconnect", any(), any()) }
-
-            val resumes = captureRecoveryResumes()
-            mockConnectionStatus.value = ConnectionStatus.RECONNECTING
-            runCurrent()
-            mockConnectionStatus.value = ConnectionStatus.CONNECTED
-            emitEvent(WsEvent.GatewayReady(null))
-            runCurrent()
-            recoveryAck(resumes.last(), running = false, runtimeId = session)
-            runCurrent()
-            verify(exactly = 1) { HermesWsClient.sendMessage(session, "after reconnect", any(), true) }
-        }
-
-    @Test
-    fun busySteer_cachedLedgerFromBeforeSettlementAllowsNativeSendOnIdleResume() =
-        runTest {
-            val (vm, session) = startReplyBeforeFollowUp()
-            acceptUnmatchedSteer(vm)
-            val bubble =
-                vm.uiState.value.messages
-                    .single { it.content == "unmatched steer" }
-            androidx.lifecycle.ViewModelStore().apply {
-                put("unresolved-steer", vm)
-                clear()
-            }
-            stubEmptySessionRests(session)
-            val restored = createViewModel()
-            runCurrent()
-            mockConnectionStatus.value = ConnectionStatus.CONNECTED
-            val resumes = captureRecoveryResumes()
-            restored.switchSession(session)
-            runCurrent()
-            recoveryAck(resumes.last(), running = false, runtimeId = session)
-            runCurrent()
-
-            assertEquals(
-                bubble.id,
-                restored.uiState.value.messages
-                    .single { it.content == bubble.content }
-                    .id,
-            )
-            assertTrue(restored.sendNativeAction("native follow-up"))
-            runCurrent()
-            verify(exactly = 1) { HermesWsClient.sendMessage(session, "native follow-up", any(), false) }
-        }
-
-    @Test
-    fun busySteer_lateRowAfterReleaseKeepsOriginalBubbleOnce() =
-        runTest {
-            val (vm, session) = startReplyBeforeFollowUp()
-            acceptUnmatchedSteer(vm)
-            val bubble =
-                vm.uiState.value.messages
-                    .single { it.content == "unmatched steer" }
-            stubEmptySessionRests(session)
-            val terminal = predecessorCompletion(session)
-            emitEvent(
-                terminal.copy(
-                    persistedTurn =
-                        terminal.persistedTurn!!.copy(
-                            rowIds = listOf(10, 11, 12),
-                            userRowIds = listOf(10, 11),
-                            finalAssistantRowId = 12,
-                        ),
-                ),
-            )
-            runCurrent()
-            fakeSubmission.nextPromptResult =
-                SubmissionResult.Confirmed("rpc-native", PromptAcceptance.STREAMING, PromptEvidence(userRowId = 20L))
-            assertTrue(vm.sendNativeAction("native follow-up"))
-            runCurrent()
-            emitEvent(WsEvent.MessageStart(session))
-            emitEvent(
-                WsEvent.MessageComplete(
-                    "Done",
-                    session,
-                    persistedTurn =
-                        PersistedTurn(
-                            rowIds = listOf(20, 21),
-                            complete = true,
-                            userRowId = 20,
-                            finalAssistantRowId = 21,
-                        ),
-                ),
-            )
-            runCurrent()
-
-            syncReplyHistory(
-                vm,
-                session,
-                historyRow(10, "user", "Check prerequisites"),
-                historyRow(11, "user", "[OUT-OF-BAND USER MESSAGE]").copy(
-                    display_kind = "steer",
-                    display_content = JsonPrimitive(bubble.content),
-                ),
-                historyRow(12, "assistant", "Prerequisites checked"),
-            )
-            val state = vm.uiState.value
-            assertEquals(listOf(bubble.id), state.messages.filter { it.content == bubble.content }.map { it.id })
-            assertEquals(
-                listOf(bubble.id),
-                state.responseLedger.steerTranscriptRows
-                    .single()
-                    .bubbleIds,
-            )
-        }
-
-    @Test
-    fun busySteer_historyInFlightCannotReleaseHoldDuringServerFollowUp() =
-        runTest {
-            val (vm, session) = startReplyBeforeFollowUp()
-            acceptUnmatchedSteer(vm)
-            val page = CompletableDeferred<Response<SessionMessagesResponse>>()
-            coEvery { ApiClient.hermesApi.getSessionMessages(session, any(), any(), any(), any()) } coAnswers
-                { page.await() }
-            emitEvent(predecessorCompletion(session))
-            runCurrent()
-            emitEvent(WsEvent.MessageStart(session))
-            runCurrent()
-            page.complete(Response.success(SessionMessagesResponse(messages = emptyList())))
-            runCurrent()
-            vm.sendMessage("after server follow-up")
-            runCurrent()
-            assertEquals(
-                DraftState.QUEUED,
-                vm.uiState.value.outgoingDrafts
-                    .single()
-                    .state,
-            )
-            verify(exactly = 0) { HermesWsClient.sendMessage(session, "after server follow-up", any(), any()) }
-
-            emitEvent(
-                WsEvent.MessageComplete(
-                    "Follow-up done",
-                    session,
-                    persistedTurn =
-                        PersistedTurn(
-                            rowIds = listOf(20, 21),
-                            complete = true,
-                            userRowId = 20,
-                            userRowIds = listOf(20),
-                            finalAssistantRowId = 21,
-                        ),
-                ),
-            )
-            runCurrent()
-            verify(exactly = 1) { HermesWsClient.sendMessage(session, "after server follow-up", any(), true) }
-        }
-
-    @Test
-    fun busySteer_unknownSettlesAtIdleAndPreservesRecoveryWithoutResend() =
-        runTest {
-            val (vm, session) = startReplyBeforeFollowUp()
-            val attempts = mutableListOf<String>()
-            fakeSubmission.steer = { text ->
-                attempts += text
-                SubmissionResult.Unknown
-            }
-            vm.sendMessage("maybe delivered")
-            runCurrent()
-            vm.sendMessage("next input")
-            runCurrent()
-            finishSteerWithMissingHistory(session)
-
-            verify(exactly = 1) { HermesWsClient.sendMessage(session, "next input", any(), true) }
-            verify(exactly = 0) { HermesWsClient.sendMessage(session, "maybe delivered", any(), any()) }
-            assertEquals(listOf("maybe delivered"), attempts)
-            assertEquals(
-                DraftState.UNKNOWN,
-                vm.uiState.value.outgoingDrafts
-                    .single()
-                    .state,
-            )
-            assertEquals(
-                1,
-                vm.uiState.value.messages
-                    .count { it.content == "maybe delivered" },
-            )
-        }
-
-    private fun TestScope.acceptUnmatchedSteer(vm: ChatViewModel) {
-        fakeSubmission.steer = { SubmissionResult.Confirmed("steer-unmatched", PromptAcceptance.STEERED) }
-        vm.sendMessage("unmatched steer")
-        runCurrent()
-        assertEquals(
-            1,
-            vm.uiState.value.messages
-                .count { it.content == "unmatched steer" },
-        )
-    }
-
-    private suspend fun TestScope.finishSteerWithMissingHistory(session: String) {
-        stubEmptySessionRests(session)
-        emitEvent(predecessorCompletion(session))
-        runCurrent()
-    }
-
-    @Test
-    fun busySteer_unknownWriteDoesNotResendAndLaterSendWaitsInDurableQueue() =
-        runTest {
-            val (vm, session) = startReplyBeforeFollowUp()
-            val sends = mutableListOf<String>()
-            fakeSubmission.steer = { text ->
-                sends += text
-                SubmissionResult.Unknown
-            }
-            vm.sendMessage("maybe delivered")
-            advanceUntilIdle()
-            assertTrue(vm.uiState.value.responseStatusUnknown)
-            vm.sendMessage("later")
-            advanceUntilIdle()
-            assertEquals(listOf("maybe delivered"), sends)
-            assertEquals(
-                mapOf("maybe delivered" to DraftState.UNKNOWN, "later" to DraftState.QUEUED),
-                vm.uiState.value.outgoingDrafts
-                    .associate { it.text to it.state },
-            )
-            verify(exactly = 0) { HermesWsClient.sendMessage(session, any(), any(), true) }
-        }
-
-    @Test
     fun busySteer_imageAttachmentAndEarlierQueuePreventSteering() =
         runTest {
             val (vm, session) = startReplyBeforeFollowUp()
@@ -16696,27 +16142,6 @@ class ChatViewModelTest {
             assertEquals(listOf("attached", "later"), drafts.sortedBy { it.createdAt }.map { it.text })
             assertEquals(listOf(attachment), drafts.single { it.text == "attached" }.attachments)
             verify(exactly = 0) { HermesWsClient.sendMessage(session, any(), any(), true) }
-        }
-
-    @Test
-    fun busySteerDemotionUsesTheServerFollowUpLedger() =
-        runTest {
-            val (vm, _) = startReplyBeforeFollowUp()
-            val predecessor = vm.uiState.value.responseLedger.activeId
-            fakeSubmission.steer = { SubmissionResult.Confirmed("demoted", PromptAcceptance.QUEUED) }
-
-            vm.sendMessage("follow up")
-            advanceUntilIdle()
-
-            val state = vm.uiState.value
-            val bubble = state.messages.single { it.content == "follow up" }
-            val queued = state.responseLedger.responses.single { bubble.id in it.userIds }
-            assertNull(bubble.displayKind)
-            assertTrue(queued.serverFollowUp)
-            assertEquals(predecessor, state.responseLedger.activeId)
-            assertEquals(predecessor, queued.authority.queued?.continuationId)
-            assertEquals("QUEUED", queued.authority.queued?.disposition)
-            assertTrue(queued.authority.controls.isEmpty())
         }
 
     @Test
@@ -16741,64 +16166,19 @@ class ChatViewModelTest {
         }
 
     @Test
-    fun busySteer_knownCompressionUsesExistingServerQueue() =
+    fun busyFollowUp_knownCompressionWaitsInLocalQueueUntilSettled() =
         runTest {
             val (vm, session) = startReplyBeforeFollowUp()
             fakeSubmission.steer = { error("Compression must queue") }
             emitEvent(WsEvent.StatusUpdate("compressing", mapOf("status" to "compressing"), session))
             advanceUntilIdle()
 
-            sendServerFollowUp(vm, "after compression", legacyAck = true)
-
-            verify(exactly = 1) { HermesWsClient.sendMessage(session, "after compression", any(), true) }
-        }
-
-    @Test
-    fun busySteer_refusalBehindAcceptedSteerWaitsLocallyUntilTheOlderInputIsObserved() =
-        runTest {
-            val (vm, session) = startReplyBeforeFollowUp()
-            fakeSubmission.steer = { text ->
-                if (text == "first") {
-                    SubmissionResult.Confirmed("steer-first", PromptAcceptance.STEERED)
-                } else {
-                    SubmissionResult.NotSent
-                }
-            }
-            vm.sendMessage("first")
-            vm.sendMessage("second")
+            vm.sendMessage("after compression")
             advanceUntilIdle()
-            assertEquals(
-                listOf("second"),
-                vm.uiState.value.outgoingDrafts
-                    .filter { it.state == DraftState.QUEUED }
-                    .map { it.text },
-            )
-            verify(exactly = 0) { HermesWsClient.sendMessage(session, "second", any(), any()) }
-            val predecessor = predecessorCompletion(session)
-            emitEvent(
-                predecessor.copy(
-                    persistedTurn =
-                        predecessor.persistedTurn!!.copy(
-                            rowIds = listOf(10, 11, 12),
-                            userRowIds = listOf(10, 11),
-                            finalAssistantRowId = 12,
-                        ),
-                ),
-            )
-            advanceUntilIdle()
-            verify(exactly = 0) { HermesWsClient.sendMessage(session, "second", any(), any()) }
 
-            syncReplyHistory(
-                vm,
-                session,
-                historyRow(10, "user", "Check prerequisites"),
-                historyRow(11, "user", "[OUT-OF-BAND USER MESSAGE]").copy(
-                    display_kind = "steer",
-                    display_content = JsonPrimitive("first"),
-                ),
-                historyRow(12, "assistant", "Prerequisites checked"),
-            )
-            verify(exactly = 1) { HermesWsClient.sendMessage(session, "second", any(), any()) }
+            assertEquals(listOf("after compression"), vm.uiState.value.outgoingDrafts.map { it.text })
+            assertEquals(DraftState.QUEUED, vm.uiState.value.outgoingDrafts.single().state)
+            verify(exactly = 0) { HermesWsClient.sendMessage(session, "after compression", any(), any()) }
         }
 
     @Test

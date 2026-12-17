@@ -31,6 +31,10 @@ import com.m57.hermescontrol.domain.hermes.DraftState
 import com.m57.hermescontrol.domain.hermes.OutgoingDraft
 import com.m57.hermescontrol.theme.HermesControlTheme
 import com.m57.hermescontrol.theme.ThemePreference
+import com.m57.hermescontrol.ui.chat.ChatBubble
+import com.m57.hermescontrol.ui.chat.ChatMessage
+import com.m57.hermescontrol.ui.chat.MessageRole
+import com.m57.hermescontrol.ui.chat.UserMessageDeliveryStatus
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -156,5 +160,58 @@ class ChatQueueUiTest {
         compose.onNodeWithText("送信待ちを取り消す").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("キューから戻して編集").performScrollTo().performClick()
         compose.runOnIdle { assertEquals("queued", restored) }
+    }
+
+    @Test
+    fun inlineSendingBubbleShowsProgressAndCancelAction() {
+        var canceled = 0
+        compose.setContent {
+            Fixture(dark = true, large = true) {
+                ChatBubble(
+                    message =
+                        ChatMessage(
+                            id = "pending-1",
+                            role = MessageRole.USER,
+                            content = "送信中のテストメッセージ",
+                            pendingDraftId = "draft-1",
+                        ),
+                    showTimestamp = false,
+                    personalStyle = true,
+                    deliveryStatus = UserMessageDeliveryStatus.SENDING,
+                    deliveryDraftId = "draft-1",
+                    onCancelSend = { canceled++ },
+                )
+            }
+        }
+        compose.onNodeWithText("送信中…").assertIsDisplayed()
+        compose.onNodeWithTag("draft-cancel-draft-1").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(1, canceled) }
+    }
+
+    @Test
+    fun inlineUnknownBubbleHasRemoveActionWithoutRetry() {
+        var removed = 0
+        compose.setContent {
+            Fixture(dark = false) {
+                ChatBubble(
+                    message =
+                        ChatMessage(
+                            id = "unknown-1",
+                            role = MessageRole.USER,
+                            content = "送信結果が不明なメッセージ",
+                            pendingDraftId = "draft-unknown",
+                        ),
+                    showTimestamp = false,
+                    personalStyle = true,
+                    deliveryStatus = UserMessageDeliveryStatus.UNKNOWN,
+                    deliveryDraftId = "draft-unknown",
+                    onCancelSend = { removed++ },
+                )
+            }
+        }
+        compose.onNodeWithText("届いた可能性があります").assertIsDisplayed()
+        compose.onNodeWithTag("draft-retry-draft-unknown").assertDoesNotExist()
+        compose.onNodeWithTag("draft-cancel-draft-unknown").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(1, removed) }
     }
 }

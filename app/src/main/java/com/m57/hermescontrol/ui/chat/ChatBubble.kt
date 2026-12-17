@@ -15,10 +15,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,6 +43,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -48,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -83,6 +88,13 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+enum class UserMessageDeliveryStatus {
+    SENT,
+    SENDING,
+    DRAFT,
+    UNKNOWN,
+}
+
 /**
  * The user-message bubble — the universal anchor in the full-bleed chat
  * renderer (issue #866). Agent prose renders full-bleed; user messages keep
@@ -104,6 +116,10 @@ fun ChatBubble(
     personalStyle: Boolean = false,
     replyAuthor: String? = null,
     onOpenQuotedMessage: (() -> Unit)? = null,
+    deliveryStatus: UserMessageDeliveryStatus = UserMessageDeliveryStatus.SENT,
+    deliveryDraftId: String? = null,
+    onCancelSend: (() -> Unit)? = null,
+    onRetrySend: (() -> Unit)? = null,
 ) {
     AnimatedVisibility(
         visible = true,
@@ -138,15 +154,30 @@ fun ChatBubble(
         val attachments = message.attachments.orEmpty()
         val hasInlineImages = attachments.any { it.isImage }
         val colors = MaterialTheme.colorScheme
-        val bubbleColor = if (personalStyle) colors.primary else colors.secondaryContainer
-        val textColor = if (personalStyle) colors.onPrimary else colors.onSecondaryContainer
+        val isPendingDelivery = deliveryStatus != UserMessageDeliveryStatus.SENT
+        val baseBubbleColor = if (personalStyle) colors.primary else colors.secondaryContainer
+        val bubbleColor = if (isPendingDelivery) baseBubbleColor.copy(alpha = 0.14f) else baseBubbleColor
+        val bubbleBorder =
+            when (deliveryStatus) {
+                UserMessageDeliveryStatus.SENT -> null
+                UserMessageDeliveryStatus.UNKNOWN -> BorderStroke(1.dp, statusColors.warning.copy(alpha = 0.45f))
+                else -> BorderStroke(1.dp, baseBubbleColor.copy(alpha = 0.30f))
+            }
+        val textColor =
+            if (isPendingDelivery) {
+                colors.onSurface.copy(alpha = 0.78f)
+            } else if (personalStyle) {
+                colors.onPrimary
+            } else {
+                colors.onSecondaryContainer
+            }
         val selectionColor =
-            remember(personalStyle, bubbleColor, textColor, colors.inversePrimary) {
+            remember(personalStyle, isPendingDelivery, bubbleColor, textColor, colors.inversePrimary) {
                 val fill = bubbleColor.luminance()
                 val accent = colors.inversePrimary.luminance()
                 val contrast = (maxOf(fill, accent) + 0.05f) / (minOf(fill, accent) + 0.05f)
                 // Prefer an accent that's visible past the rounded edge, with a fallback for shared palette roles.
-                if (personalStyle && contrast >= 3f) colors.inversePrimary else textColor
+                if (personalStyle && !isPendingDelivery && contrast >= 3f) colors.inversePrimary else textColor
             }
         val bodyStyle =
             if (personalStyle) {
@@ -161,119 +192,260 @@ fun ChatBubble(
             contentAlignment = Alignment.CenterEnd,
         ) {
             val maxBubbleWidth = maxWidth * if (personalStyle) 0.88f else 0.80f
-            MessageActionHost(
-                message = message,
-                selectionColors =
-                    TextSelectionColors(
-                        handleColor = selectionColor,
-                        backgroundColor = selectionColor.copy(alpha = 0.35f),
-                    ),
+            Column(
+                modifier = Modifier.widthIn(max = maxBubbleWidth),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                CompositionLocalProvider(LocalLayoutDirection provides direction) {
-                    Column(
-                        Modifier.widthIn(max = maxBubbleWidth).testTag("chat_bubble_user"),
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(if (quotedText == null) 6.dp else 2.dp),
-                    ) {
-                        // One renderer preserves attachment order and the existing open/save contract.
-                        val renderAttachments: @Composable (Color) -> Unit = { color ->
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                horizontalAlignment = Alignment.End,
-                            ) {
-                                attachments.forEach { attachment ->
-                                    InlineAttachment(
-                                        attachment = attachment,
-                                        textColor = color,
-                                        onOpen = onOpenAttachment,
-                                        onSave = onSaveAttachment,
-                                        savingPath = savingAttachmentPath,
-                                        openingPath = openingAttachmentPath,
-                                        canSave = canSaveAttachment,
-                                        onImageClick = onImageClick,
-                                    )
-                                }
-                            }
-                        }
-                        if (quotedText != null) {
-                            val preview: @Composable () -> Unit = {
-                                SentReplyPreview(quotedText, replyAuthor, onOpenQuotedMessage)
-                            }
-                            if (body.isBlank()) preview() else DisableSelection(content = preview)
-                        }
-                        if (body.isNotBlank() || (!hasInlineImages && attachments.isNotEmpty())) {
-                            Surface(
-                                shape =
-                                    if (personalStyle) {
-                                        RoundedCornerShape(26.dp)
-                                    } else {
-                                        RoundedCornerShape(
-                                            topStart = 22.dp,
-                                            topEnd = 22.dp,
-                                            bottomStart = 22.dp,
-                                            bottomEnd = 6.dp,
-                                        )
-                                    },
-                                color = bubbleColor,
-                                modifier = Modifier.testTag("chat_user_text_surface"),
-                            ) {
+                MessageActionHost(
+                    message = message,
+                    selectionColors =
+                        TextSelectionColors(
+                            handleColor = selectionColor,
+                            backgroundColor = selectionColor.copy(alpha = 0.35f),
+                        ),
+                ) {
+                    CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                        Column(
+                            Modifier.testTag("chat_bubble_user"),
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(if (quotedText == null) 6.dp else 2.dp),
+                        ) {
+                            // One renderer preserves attachment order and the existing open/save contract.
+                            val renderAttachments: @Composable (Color) -> Unit = { color ->
                                 Column(
-                                    Modifier.padding(
-                                        horizontal = if (personalStyle) 20.dp else 16.dp,
-                                        vertical = 10.dp,
-                                    ),
+                                    modifier = if (isPendingDelivery) Modifier.alpha(0.72f) else Modifier,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalAlignment = Alignment.End,
                                 ) {
-                                    if (body.isNotBlank()) {
-                                        CollapsiblePromptBody(
-                                            text = highlightedText,
-                                            messageId = message.id,
-                                            content = body,
-                                            role = message.role,
-                                            surfaceColor = bubbleColor,
-                                            currentSearchMatch = searchQuery.isNotBlank() && isCurrentMatch,
-                                            selectionEnabled = false,
-                                            color = textColor,
-                                            style =
-                                                bodyStyle.copy(
-                                                    textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
-                                                ),
-                                        )
-                                    }
-                                    if (!hasInlineImages && attachments.isNotEmpty()) {
-                                        if (body.isNotBlank()) Spacer(Modifier.height(6.dp))
-                                        renderAttachments(textColor)
-                                    }
-                                    if (!hasInlineImages && !message.isStreaming && showTimestamp) {
-                                        UserMessageTimestamp(
-                                            message,
-                                            textColor.copy(alpha = 0.6f),
-                                            Modifier.align(Alignment.End).padding(top = 4.dp),
+                                    attachments.forEach { attachment ->
+                                        InlineAttachment(
+                                            attachment = attachment,
+                                            textColor = color,
+                                            onOpen = onOpenAttachment,
+                                            onSave = onSaveAttachment,
+                                            savingPath = savingAttachmentPath,
+                                            openingPath = openingAttachmentPath,
+                                            canSave = canSaveAttachment,
+                                            onImageClick = onImageClick,
                                         )
                                     }
                                 }
                             }
-                        }
-                        if (companyDataRefs.isNotEmpty()) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                companyDataRefs.forEach { ref -> CompanyDataReferenceChip(ref) }
+                            if (quotedText != null) {
+                                val preview: @Composable () -> Unit = {
+                                    SentReplyPreview(quotedText, replyAuthor, onOpenQuotedMessage)
+                                }
+                                if (body.isBlank()) preview() else DisableSelection(content = preview)
                             }
-                            if (body.isBlank() && attachments.isEmpty() && !message.isStreaming && showTimestamp) {
-                                UserMessageTimestamp(message, colors.onSurfaceVariant)
+                            if (body.isNotBlank() || (!hasInlineImages && attachments.isNotEmpty())) {
+                                Surface(
+                                    shape =
+                                        if (personalStyle) {
+                                            RoundedCornerShape(26.dp)
+                                        } else {
+                                            RoundedCornerShape(
+                                                topStart = 22.dp,
+                                                topEnd = 22.dp,
+                                                bottomStart = 22.dp,
+                                                bottomEnd = 6.dp,
+                                            )
+                                        },
+                                    color = bubbleColor,
+                                    border = bubbleBorder,
+                                    modifier = Modifier.testTag("chat_user_text_surface"),
+                                ) {
+                                    Column(
+                                        Modifier.padding(
+                                            horizontal = if (personalStyle) 20.dp else 16.dp,
+                                            vertical = 10.dp,
+                                        ),
+                                    ) {
+                                        if (body.isNotBlank()) {
+                                            CollapsiblePromptBody(
+                                                text = highlightedText,
+                                                messageId = message.id,
+                                                content = body,
+                                                role = message.role,
+                                                surfaceColor = bubbleColor,
+                                                currentSearchMatch = searchQuery.isNotBlank() && isCurrentMatch,
+                                                selectionEnabled = false,
+                                                color = textColor,
+                                                style =
+                                                    bodyStyle.copy(
+                                                        textDirection =
+                                                            if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                                    ),
+                                            )
+                                        }
+                                        if (!hasInlineImages && attachments.isNotEmpty()) {
+                                            if (body.isNotBlank()) Spacer(Modifier.height(6.dp))
+                                            renderAttachments(textColor)
+                                        }
+                                        if (!hasInlineImages && !message.isStreaming && !isPendingDelivery &&
+                                            showTimestamp
+                                        ) {
+                                            UserMessageTimestamp(
+                                                message,
+                                                textColor.copy(alpha = 0.6f),
+                                                Modifier.align(Alignment.End).padding(top = 4.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                        }
-                        if (hasInlineImages) {
-                            // Media sits directly on the page, with no tinted bubble or empty text row.
-                            renderAttachments(MaterialTheme.colorScheme.onSurface)
-                            if (!message.isStreaming && showTimestamp) {
-                                UserMessageTimestamp(message, MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (companyDataRefs.isNotEmpty()) {
+                                FlowRow(
+                                    modifier = if (isPendingDelivery) Modifier.alpha(0.72f) else Modifier,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    companyDataRefs.forEach { ref -> CompanyDataReferenceChip(ref) }
+                                }
+                                if (body.isBlank() && attachments.isEmpty() && !message.isStreaming &&
+                                    !isPendingDelivery && showTimestamp
+                                ) {
+                                    UserMessageTimestamp(message, colors.onSurfaceVariant)
+                                }
+                            }
+                            if (hasInlineImages) {
+                                // Media sits directly on the page, with no tinted bubble or empty text row.
+                                renderAttachments(MaterialTheme.colorScheme.onSurface)
+                                if (!message.isStreaming && !isPendingDelivery && showTimestamp) {
+                                    UserMessageTimestamp(message, MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                         }
                     }
                 }
+                if (isPendingDelivery) {
+                    UserMessageDeliveryRow(
+                        deliveryStatus = deliveryStatus,
+                        draftId = deliveryDraftId,
+                        statusColors = statusColors,
+                        onCancelSend = onCancelSend,
+                        onRetrySend = onRetrySend,
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun UserMessageDeliveryRow(
+    deliveryStatus: UserMessageDeliveryStatus,
+    draftId: String?,
+    statusColors: HermesStatusColors,
+    onCancelSend: (() -> Unit)?,
+    onRetrySend: (() -> Unit)?,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier =
+            Modifier
+                .padding(horizontal = 4.dp)
+                .then(if (draftId != null) Modifier.testTag("chat_delivery_status_$draftId") else Modifier),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        when (deliveryStatus) {
+            UserMessageDeliveryStatus.SENDING -> {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 1.5.dp,
+                    color = colors.onSurfaceVariant,
+                )
+                Text(
+                    text = stringResource(R.string.draft_inline_sending),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
+                if (onCancelSend != null) {
+                    TextButton(
+                        onClick = onCancelSend,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier =
+                            Modifier
+                                .heightIn(min = 32.dp)
+                                .then(if (draftId != null) Modifier.testTag("draft-cancel-$draftId") else Modifier),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.draft_inline_cancel),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
+
+            UserMessageDeliveryStatus.DRAFT -> {
+                Text(
+                    text = stringResource(R.string.draft_not_sent),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
+                if (onRetrySend != null) {
+                    TextButton(
+                        onClick = onRetrySend,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier =
+                            Modifier
+                                .heightIn(min = 32.dp)
+                                .then(if (draftId != null) Modifier.testTag("draft-retry-$draftId") else Modifier),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.draft_inline_retry),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+                if (onCancelSend != null) {
+                    TextButton(
+                        onClick = onCancelSend,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier =
+                            Modifier
+                                .heightIn(min = 32.dp)
+                                .then(if (draftId != null) Modifier.testTag("draft-cancel-$draftId") else Modifier),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.draft_inline_remove),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
+
+            UserMessageDeliveryStatus.UNKNOWN -> {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = statusColors.warning,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = stringResource(R.string.draft_inline_unknown),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = statusColors.warning,
+                )
+                if (onCancelSend != null) {
+                    TextButton(
+                        onClick = onCancelSend,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier =
+                            Modifier
+                                .heightIn(min = 32.dp)
+                                .then(if (draftId != null) Modifier.testTag("draft-cancel-$draftId") else Modifier),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.draft_inline_remove),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
+
+            UserMessageDeliveryStatus.SENT -> Unit
         }
     }
 }

@@ -547,7 +547,7 @@ fun ChatInputBar(
                                     stringResource(R.string.draft_queue_placeholder)
                                 }
 
-                                !isConnected -> {
+                                !isConnected && !allowOfflineQueue -> {
                                     stringResource(R.string.chat_input_placeholder_not_connected)
                                 }
 

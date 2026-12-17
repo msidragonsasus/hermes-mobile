@@ -273,6 +273,16 @@ existing code. A Material import or a rounded rectangle does not prove complianc
   shared `MonthlyCalendarGrid`. A day tap opens `CalendarScreenKey(initialDate)` on
   that day; the day list and month list stay on the calendar screen. The separate
   「今日の予定」 list on Home was removed; 「今日やること」 follows the calendar.
+
+- 2026-12-16 (Chat queue & inline sending): all ordinary chat sends go through the
+  durable queue rather than showing a top-of-screen unsent/queued banner panel
+  (`OutgoingDraftPanel` was rejected and removed from the chat header area). Queued
+  and in-flight user messages render inline at the timeline tail with a visibly
+  lighter fill and thin border to distinguish them from confirmed sent bubbles,
+  paired with a compact spinner, 「送信中…」, and a 「送信中止」 action underneath.
+  Queued items persist across reconnects and restarts on the same target/conversation
+  without demoting to drafts; uncertain wire writes (`UNKNOWN`) remain inline-only
+  and never auto-resend.
   Day cells name their entries in up to three one-line tinted strips (deadline
   `errorContainer`, shift `primaryContainer`, other `secondaryContainer`; Hermes,
   career, Today and shift/deadline entries before Google/device events) with a

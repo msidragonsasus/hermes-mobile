@@ -14,6 +14,11 @@
     <string name="draft_add_queue">Add to queue</string>
     <string name="draft_edit_queued">Remove from queue and edit</string>
     <string name="draft_cancel_queue">Cancel queued message</string>
+    <string name="draft_inline_sending">Sending…</string>
+    <string name="draft_inline_cancel">Cancel send</string>
+    <string name="draft_inline_unknown">May have been sent</string>
+    <string name="draft_inline_retry">Retry</string>
+    <string name="draft_inline_remove">Remove</string>
     <string name="draft_queue_placeholder">Message for the next turn…</string>
     <string name="draft_steer">Add to the current turn</string>
     <string name="draft_sending">Preparing or awaiting confirmation</string>

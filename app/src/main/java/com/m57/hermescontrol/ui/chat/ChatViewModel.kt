@@ -984,6 +984,10 @@ class ChatViewModel(
 
     @Volatile private var compressingGeneration: Long? = null
     private val queueClaims = ConcurrentHashMap.newKeySet<String>()
+    private val activeDispatchJobs = ConcurrentHashMap<String, Job>()
+    private val wireAttemptedDraftIds = ConcurrentHashMap.newKeySet<String>()
+    private val canceledDraftIds = ConcurrentHashMap.newKeySet<String>()
+    private val notSentBlockedScopes = ConcurrentHashMap<String, ConnectionScope>()
     private var lastQueueTimestamp = 0L
     private var pendingCreateQueueOrigin: Pair<Long, String?>? = null
 
@@ -1598,6 +1602,9 @@ class ChatViewModel(
         val state = _uiState.value
         return pendingInitialPrompt == null &&
             state.activeDraftIds.isEmpty() &&
+            state.outgoingDrafts.none {
+                it.state == DraftState.QUEUED && it.savedSessionId == state.currentSessionId
+            } &&
             state.messages.none { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
     }
 
@@ -2694,7 +2701,10 @@ class ChatViewModel(
                 }
                 loadSessions()
                 fetchContextUsage()
-                if (!isCanonical) drainPendingPrompts(storageId, runtimeId)
+                if (!isCanonical) {
+                    drainPendingPrompts(storageId, runtimeId)
+                    drainOutgoingQueue()
+                }
             }
 
             WsMethods.SESSION_BRANCH -> {
@@ -2992,6 +3002,7 @@ class ChatViewModel(
         }
         val activeSessionId = runtimeSessionId ?: sessionId
         if (activeSessionId != null) replayPendingApproval(activeSessionId)
+        drainOutgoingQueue()
     }
 
     private fun handleRpcError(
@@ -3117,7 +3128,8 @@ class ChatViewModel(
         }
         val hasQueue =
             (state.outgoingDrafts.asSequence() + activePromptIntents.values.asSequence()).any {
-                it.state == DraftState.QUEUED && it.savedSessionId == state.currentSessionId && it.scope == scope
+                it.state == DraftState.QUEUED && it.savedSessionId == state.currentSessionId &&
+                    scope != null && it.targetKey == scope.draftTargetKey()
             } || state.hasUncertainSteer()
         val canSubmitNow =
             scope != null && sessionScope == scope && submissionTransport.isReady(scope) && runtimeSessionId != null &&
@@ -3154,102 +3166,28 @@ class ChatViewModel(
                 )
                 return
             }
-            val active = state.responseLedger.responses.singleOrNull { it.id == state.responseLedger.activeId }
-            val runningRoot = active?.userIds?.firstOrNull()?.let { id -> state.messages.firstOrNull { it.id == id } }
-            // The gateway suppresses a text-only copy of its current root when it demotes to queue.
-            val repeatsRoot = attachments.isEmpty() && refs.isEmpty() && runningRoot?.content?.trim() == trimmed
-            val mergeInTurn =
-                attachments.isEmpty() && refs.isEmpty() && !hasServerFollowUp && trimmed.isNotEmpty() &&
-                    compressingGeneration != sessionGeneration &&
-                    (
-                        blockingSteers.isEmpty() ||
-                            (
-                                active != null && active.finishedAt == null &&
-                                    state.blockingSteerIds(active.id).containsAll(blockingSteers)
-                            )
-                    )
-            if (!hasQueue && !repeatsRoot && attachments.none { it.isImage } &&
-                (mergeInTurn || blockingSteers.isEmpty())
-            ) {
-                val message =
-                    ChatMessage(
-                        role = MessageRole.USER,
-                        content = text,
-                        timestamp = clock(),
-                        attachments = attachments.takeIf { it.isNotEmpty() },
-                        companyDataRefs = refs,
-                        displayKind = "steer".takeIf { mergeInTurn },
-                    )
-                clearAttachments()
-                clearCompanyDataRefs()
-                val queuedRecord = ResponseRecord(userIds = listOf(message.id), serverFollowUp = !mergeInTurn)
-                val continuation = active?.takeIf { it.finishedAt == null }?.id
-                val turnOpening =
-                    TurnOpening(
-                        version = turnLifecycleVersion.get(),
-                        streamVersion = streamObservationVersion.get(),
-                        wasEnded = _streamingState.value.turnEnded,
-                        responseId = queuedRecord.id,
-                        continuationId = continuation,
-                        serverFollowUp = true,
-                        steer = mergeInTurn,
-                    )
-                _uiState.update { current ->
-                    current.copy(
-                        messages = current.messages + message,
-                        responseLedger =
-                            current.responseLedger.copy(
-                                responses = current.responseLedger.responses + queuedRecord,
-                                requiresCorrelation = current.responseLedger.requiresCorrelation || !mergeInTurn,
-                            ),
-                    )
-                }
-                stagePrompt(
-                    wireText,
-                    attachments,
-                    wasStreaming = true,
-                    message = message,
-                    turnOpening = turnOpening,
-                    queued = !mergeInTurn,
-                    redirect = false,
-                )
-                return
-            }
         }
-        if (wasStreaming || state.responseStatusUnknown || scope == null ||
-            !submissionTransport.isReady(scope) || hasQueue || runtimeSessionId == null ||
-            compressingGeneration == sessionGeneration ||
-            state.isLoading || state.responseLedger.responses.any(::isPendingServerFollowUp) ||
-            blockingSteers.isNotEmpty() ||
-            (!queueExecutionIdle && !knownActive && !canRetryRefusedAdmission())
-        ) {
-            enqueuePrompt(wireText, attachments)
-            return
+        val retryingRefusal =
+            !wasStreaming && !state.responseStatusUnknown && scope != null &&
+                sessionScope == scope && submissionTransport.isReady(scope) &&
+                !hasQueue && runtimeSessionId != null &&
+                compressingGeneration != sessionGeneration &&
+                !state.isLoading &&
+                state.responseLedger.responses.none(::isPendingServerFollowUp) &&
+                blockingSteers.isEmpty() &&
+                !queueExecutionIdle && canRetryRefusedAdmission()
+        if (retryingRefusal) {
+            refusedAdmission = null
+            queueExecutionIdle = true
         }
-        val queueNewInput = state.responseStatusUnknown || (wasStreaming && !knownActive)
-        val message =
-            ChatMessage(
-                role = MessageRole.USER,
-                content = text,
-                timestamp = clock(),
-                companyDataRefs = refs,
-                attachments =
-                    attachments.takeIf {
-                        it.isNotEmpty()
-                    },
-            )
-        clearAttachments()
-        clearCompanyDataRefs()
-        val turnOpening = openTurnLifecycle(awaitsAdmission = !knownActive)
-        _uiState.update { it.copy(messages = it.messages + message, isAgentTyping = true) }
-        stagePrompt(
-            wireText,
-            attachments,
-            wasStreaming,
-            message,
-            turnOpening,
-            queued = queueNewInput,
-        )
+        val needsQueuedFlag =
+            wasStreaming || state.responseStatusUnknown || scope == null ||
+                !submissionTransport.isReady(scope) || hasQueue || runtimeSessionId == null ||
+                compressingGeneration == sessionGeneration ||
+                state.isLoading || state.responseLedger.responses.any(::isPendingServerFollowUp) ||
+                blockingSteers.isNotEmpty() ||
+                (!queueExecutionIdle && !knownActive)
+        enqueuePrompt(wireText, attachments, wireQueued = needsQueuedFlag)
     }
 
     /**
@@ -3339,10 +3277,11 @@ class ChatViewModel(
         return lastQueueTimestamp
     }
 
-    /** User-submitted follow-ups are durable intent, separate from ambiguous wire writes. */
+    /** User-submitted prompts enter the durable queue so every message shows inline sending progress and can be cancelled. */
     private fun enqueuePrompt(
         text: String,
         attachments: List<Attachment>,
+        wireQueued: Boolean = true,
     ) {
         val scope = sessionScope ?: submissionTransport.configuredScope()
         if (scope == null) {
@@ -3358,6 +3297,7 @@ class ChatViewModel(
             _uiState.value.outgoingDrafts.firstOrNull {
                 it.id == editingDraftId && it.state == DraftState.DRAFT && it.targetKey == scope.draftTargetKey()
             }
+        val effectiveWireQueued = wireQueued || existing?.queued == true
         val draft =
             OutgoingDraft(
                 id =
@@ -3371,22 +3311,49 @@ class ChatViewModel(
                 attachments = attachments,
                 createdAt = nextQueueTimestamp(),
                 state = DraftState.QUEUED,
-                queued = true,
+                queued = effectiveWireQueued,
             )
         editingDraftId = null
+        notSentBlockedScopes.remove(draft.id)
         clearAttachments()
         clearCompanyDataRefs()
         activePromptIntents[draft.id] = draft
-        _uiState.update { it.copy(activeDraftIds = it.activeDraftIds + draft.id) }
+        _uiState.update {
+            it.copy(
+                activeDraftIds = it.activeDraftIds + draft.id,
+                outgoingDrafts =
+                    if (draft.targetKey == observedDraftTarget) {
+                        (it.outgoingDrafts.filterNot { row -> row.id == draft.id } + draft).sortedBy { row ->
+                            row.createdAt
+                        }
+                    } else {
+                        it.outgoingDrafts
+                    },
+            )
+        }
         val generation = sessionGeneration
         viewModelScope.launch {
             try {
+                if (draft.id in canceledDraftIds) return@launch
                 withContext(ioDispatcher) { draftStore.save(draft) }
+                if (draft.id in canceledDraftIds) {
+                    withContext(ioDispatcher) { draftStore.delete(draft.scope, draft.id) }
+                    return@launch
+                }
                 val boundId = _uiState.value.currentSessionId
                 if (generation == sessionGeneration && draft.savedSessionId == null && boundId != null &&
                     sessionScope?.draftTargetKey() == draft.targetKey
                 ) {
-                    withContext(ioDispatcher) { draftStore.save(draft.copy(savedSessionId = boundId)) }
+                    val bound = draft.copy(savedSessionId = boundId)
+                    withContext(ioDispatcher) { draftStore.save(bound) }
+                    _uiState.update { current ->
+                        current.copy(
+                            outgoingDrafts =
+                                current.outgoingDrafts.map { row ->
+                                    if (row.id == draft.id) bound else row
+                                },
+                        )
+                    }
                 }
                 unsavedDrafts.remove(draft.id)
                 queueClaims.remove(draft.id)
@@ -3394,41 +3361,59 @@ class ChatViewModel(
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 // A failed durable save must not become an automatic job.
                 retainUnstoredDraft(
-                    draft.copy(state = DraftState.DRAFT),
+                    draft.copy(state = DraftState.DRAFT, queued = false),
                     null,
                     _uiState.value.isAgentTyping,
                     generation,
                 )
             } finally {
                 finishDraftAttempt(draft.id)
+                drainOutgoingQueue()
             }
         }
     }
 
-    /** Bind only the unpersisted conversation being re-created, never another saved chat. */
+    /** Bind unpersisted queue items to the newly created session on the same target. */
     private fun bindNewSessionQueue(
         origin: String?,
         storageId: String,
     ) {
         val scope = sessionScope ?: return
+        val targetKey = scope.draftTargetKey()
         val drafts =
             _uiState.value.outgoingDrafts.filter {
                 it.state == DraftState.QUEUED && (it.savedSessionId == origin || it.savedSessionId == null) &&
-                    it.scope == scope && it.id !in _uiState.value.activeDraftIds
+                    it.targetKey == targetKey && it.id !in _uiState.value.activeDraftIds &&
+                    it.id !in canceledDraftIds
             }
-        drafts.forEach { draft ->
-            activePromptIntents[draft.id] = draft
-            _uiState.update { it.copy(activeDraftIds = it.activeDraftIds + draft.id) }
-            viewModelScope.launch {
-                try {
-                    withContext(ioDispatcher) { draftStore.save(draft.copy(savedSessionId = storageId)) }
-                } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    draftOperationErrors[draft.id] = draft.targetKey
-                    _uiState.update { it.copy(draftStorageError = true) }
-                } finally {
-                    finishDraftAttempt(draft.id)
+        if (drafts.isEmpty()) return
+        val boundById = drafts.associate { it.id to it.copy(scope = scope, savedSessionId = storageId) }
+        boundById.forEach { (id, bound) -> activePromptIntents[id] = bound }
+        _uiState.update { state ->
+            state.copy(
+                activeDraftIds = state.activeDraftIds + boundById.keys,
+                outgoingDrafts = state.outgoingDrafts.map { row -> boundById[row.id] ?: row },
+            )
+        }
+        viewModelScope.launch {
+            try {
+                drafts.forEach { draft ->
+                    val bound = boundById[draft.id] ?: return@forEach
+                    if (draft.id in canceledDraftIds) return@forEach
+                    try {
+                        withContext(ioDispatcher) { draftStore.save(bound) }
+                        if (draft.id in canceledDraftIds) {
+                            withContext(ioDispatcher) { draftStore.delete(bound.scope, bound.id) }
+                        }
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        draftOperationErrors[draft.id] = draft.targetKey
+                        _uiState.update { it.copy(draftStorageError = true) }
+                    }
                 }
+            } finally {
+                drafts.forEach { finishDraftAttempt(it.id) }
+                drainOutgoingQueue()
             }
         }
     }
@@ -3458,7 +3443,8 @@ class ChatViewModel(
         val scope = submissionTransport.configuredScope() ?: return
         val storageId = state.currentSessionId ?: return
         val runtimeId = runtimeSessionId ?: return
-        if (!queueExecutionIdle || state.isAgentTyping || state.responseStatusUnknown || state.isLoading ||
+        if (!queueExecutionIdle || state.isAgentTyping ||
+            state.responseStatusUnknown || state.isLoading ||
             compressingGeneration == sessionGeneration ||
             sessionScope != scope || !submissionTransport.isReady(scope) ||
             state.clarifyRequest != null || state.sudoPrompt != null || state.secretPrompt != null ||
@@ -3470,13 +3456,16 @@ class ChatViewModel(
         ) {
             return
         }
+        val targetKey = scope.draftTargetKey()
         val draft =
             state.outgoingDrafts.firstOrNull {
                 it.state == DraftState.QUEUED && it.savedSessionId == storageId &&
-                    it.scope == scope
+                    it.targetKey == targetKey && it.id !in canceledDraftIds &&
+                    notSentBlockedScopes[it.id] != scope
             } ?: return
         // Claim before launching; observer emissions and repeated terminal events cannot duplicate it.
         if (!queueClaims.add(draft.id)) return
+        val wasIdleBeforeAttempt = queueExecutionIdle
         queueExecutionIdle = false
         queueTurnObserved = false
         val outgoing = draft.copy(scope = scope)
@@ -3489,6 +3478,7 @@ class ChatViewModel(
                 companyDataRefs = displayed.companyDataRefs,
                 timestamp = clock(),
                 attachments = draft.attachments.takeIf { it.isNotEmpty() },
+                pendingDraftId = draft.id,
             )
         val turnOpening = openTurnLifecycle(awaitsAdmission = true)
         _uiState.update {
@@ -3498,7 +3488,21 @@ class ChatViewModel(
                 isAgentTyping = true,
             )
         }
-        dispatchPrompt(outgoing, false, storageId, runtimeId, message, true, false, sessionGeneration, turnOpening)
+        val job =
+            dispatchPrompt(
+                outgoing,
+                false,
+                storageId,
+                runtimeId,
+                message,
+                outgoing.queued,
+                false,
+                sessionGeneration,
+                turnOpening,
+                idleBeforeAttempt = wasIdleBeforeAttempt,
+            )
+        activeDispatchJobs[draft.id] = job
+        job.invokeOnCompletion { activeDispatchJobs.remove(draft.id, job) }
     }
 
     fun queueDraft(id: String) {
@@ -3536,6 +3540,7 @@ class ChatViewModel(
                     }
                 }
                 clearDraftOperationError(id)
+                notSentBlockedScopes.remove(id)
                 queueClaims.remove(id)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -3739,6 +3744,7 @@ class ChatViewModel(
         redirect: Boolean,
         dispatchGeneration: Long,
         turnOpening: TurnOpening,
+        idleBeforeAttempt: Boolean = queueExecutionIdle,
     ): Job {
         val outgoing = draft.copy(savedSessionId = storageSessionId, runtimeSessionId = agentSessionId)
         _uiState.update { state ->
@@ -3782,11 +3788,11 @@ class ChatViewModel(
         var streamVersion = streamObservationVersion.get()
         var canRollbackOpening = false
         val unknownBeforeAttempt = _uiState.value.responseStatusUnknown
-        val idleBeforeAttempt = queueExecutionIdle
         return viewModelScope.launch(ioDispatcher) {
             val prepared = mutableListOf<PreparedAttachment>()
             var attempted = false
             var remoteAttachment = false
+            var wasNotSent = false
             try {
                 if (outgoing != draft) draftStore.save(outgoing)
                 if (turnOpening.serverFollowUp && !turnOpening.steer &&
@@ -3849,7 +3855,9 @@ class ChatViewModel(
                         }
                     }
                 }
-                if (dispatchGeneration != sessionGeneration || !submissionTransport.isReady(outgoing.scope)) {
+                if (outgoing.id in canceledDraftIds ||
+                    dispatchGeneration != sessionGeneration || !submissionTransport.isReady(outgoing.scope)
+                ) {
                     queueClaims.remove(outgoing.id)
                     removeUnsentBubble(
                         userMessage,
@@ -3857,6 +3865,10 @@ class ChatViewModel(
                         dispatchGeneration,
                         restoreTyping = !turnOpening.serverFollowUp,
                     )
+                    if (!wasStreaming && dispatchGeneration == sessionGeneration) {
+                        queueExecutionIdle = idleBeforeAttempt
+                        _streamingState.update { it.copy(turnEnded = turnOpening.wasEnded) }
+                    }
                     return@launch
                 }
                 // This write-ahead record survives process death even if the first send/ACK is lost.
@@ -3869,6 +3881,7 @@ class ChatViewModel(
                     pendingAdmission = PendingAdmission(dispatchGeneration, agentSessionId)
                 }
                 attempted = true
+                wireAttemptedDraftIds.add(outgoing.id)
                 if (!turnOpening.steer) queueExecutionIdle = false
                 val fileRefs = mutableListOf<String>()
                 for ((attachment, file) in prepared) {
@@ -3880,8 +3893,10 @@ class ChatViewModel(
                         }
 
                         SubmissionResult.NotSent -> {
-                            if (!remoteAttachment) {
-                                draftStore.save(outgoing)
+                            wasNotSent = true
+                            if (!remoteAttachment && outgoing.id !in canceledDraftIds) {
+                                notSentBlockedScopes[outgoing.id] = outgoing.scope
+                                draftStore.save(outgoing.copy(state = DraftState.QUEUED))
                                 queueClaims.remove(outgoing.id)
                             }
                             removeUnsentBubble(
@@ -3958,11 +3973,13 @@ class ChatViewModel(
                                                 it.nextTurn && acceptedId != null && acceptedId in it.bubbleIds
                                             }
                                         val displayedInput =
-                                            if (drain?.bubbleIds?.firstOrNull() == acceptedId) {
-                                                acceptedMessage?.copy(displayKind = null)
-                                            } else {
-                                                acceptedMessage
-                                            }
+                                            (
+                                                if (drain?.bubbleIds?.firstOrNull() == acceptedId) {
+                                                    acceptedMessage?.copy(displayKind = null)
+                                                } else {
+                                                    acceptedMessage
+                                                }
+                                            )?.copy(pendingDraftId = null)
                                         var ledger =
                                             state.responseLedger.acceptInput(
                                                 outgoing.id,
@@ -4077,9 +4094,13 @@ class ChatViewModel(
                         draftStore.delete(outgoing.scope, outgoing.id)
                         unsavedDrafts.remove(outgoing.id)
                         draftOperationErrors.remove(outgoing.id)
+                        _uiState.update { state ->
+                            state.copy(outgoingDrafts = state.outgoingDrafts.filterNot { row -> row.id == outgoing.id })
+                        }
                     }
 
                     SubmissionResult.NotSent -> {
+                        wasNotSent = true
                         withContext(
                             Dispatchers.Main.immediate,
                         ) {
@@ -4093,8 +4114,9 @@ class ChatViewModel(
                                         streamVersion == streamObservationVersion.get(),
                             )
                         }
-                        if (!remoteAttachment) {
-                            draftStore.save(outgoing)
+                        if (!remoteAttachment && outgoing.id !in canceledDraftIds) {
+                            notSentBlockedScopes[outgoing.id] = outgoing.scope
+                            draftStore.save(outgoing.copy(state = DraftState.QUEUED))
                             queueClaims.remove(outgoing.id)
                         }
                         val ownsOpening =
@@ -4135,13 +4157,34 @@ class ChatViewModel(
                     restoreTypingState(wasStreaming, dispatchGeneration, streamVersion)
                 }
             } finally {
+                wireAttemptedDraftIds.remove(outgoing.id)
+                activeDispatchJobs.remove(outgoing.id)
                 if (!attempted) {
-                    withContext(Dispatchers.Main.immediate) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
                         forgetUnsentAuthority(outgoing.id, userMessage?.id, dispatchGeneration)
+                        if (outgoing.id in canceledDraftIds) {
+                            removeUnsentBubble(
+                                userMessage,
+                                wasStreaming,
+                                dispatchGeneration,
+                                restoreTyping = !turnOpening.serverFollowUp,
+                            )
+                            if (!wasStreaming && dispatchGeneration == sessionGeneration) {
+                                pendingAdmission = null
+                                admissionUnproven = false
+                                queueExecutionIdle = idleBeforeAttempt
+                                _streamingState.update { it.copy(turnEnded = turnOpening.wasEnded) }
+                            }
+                        }
                     }
                 }
                 prepared.forEach { it.encodedFile.delete() }
                 finishDraftAttempt(outgoing.id)
+                if (dispatchGeneration == sessionGeneration && !wasNotSent) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
+                        drainOutgoingQueue()
+                    }
+                }
             }
         }
     }
@@ -4522,21 +4565,17 @@ class ChatViewModel(
 
     private fun projectQueuedDraft(
         draft: OutgoingDraft,
-        scope: ConnectionScope?,
-        activeIds: Set<String>,
-    ): OutgoingDraft =
-        if (scope != null && draft.state == DraftState.QUEUED && draft.scope != scope &&
-            draft.id !in queueClaims && draft.id !in activeIds
-        ) {
-            draft.copy(state = DraftState.DRAFT, queued = false)
-        } else {
-            draft
-        }
+        @Suppress("UNUSED_PARAMETER") scope: ConnectionScope?,
+        @Suppress("UNUSED_PARAMETER") activeIds: Set<String>,
+    ): OutgoingDraft = draft
 
     private fun refreshDrafts() {
         val scope = submissionTransport.configuredScope() ?: return
         val target = scope.draftTargetKey()
-        if (observedDraftScope == scope && draftObserver?.isActive == true) return
+        if (observedDraftTarget == target && draftObserver?.isActive == true) {
+            observedDraftScope = scope
+            return
+        }
         observedDraftTarget = target
         observedDraftScope = scope
         draftObserver?.cancel()
@@ -4545,7 +4584,7 @@ class ChatViewModel(
             viewModelScope.launch {
                 try {
                     draftStore.observe(scope).collect { rows ->
-                        if (observedDraftScope == scope) {
+                        if (observedDraftTarget == target) {
                             val pending = unsavedDrafts.values.filter { it.targetKey == target }
                             _uiState.update {
                                 it.copy(
@@ -4556,8 +4595,6 @@ class ChatViewModel(
                                             }.values
                                             .sortedBy { row ->
                                                 row.createdAt
-                                            }.map { row ->
-                                                projectQueuedDraft(row, scope, it.activeDraftIds)
                                             },
                                     draftStorageError =
                                         pending.isNotEmpty() || draftOperationErrors.containsValue(target),
@@ -4632,15 +4669,44 @@ class ChatViewModel(
         draft.savedSessionId?.let(::switchSession)
     }
 
-    fun discardDraft(id: String) {
-        val draft = _uiState.value.outgoingDrafts.firstOrNull { it.id == id } ?: return
-        if (id in _uiState.value.activeDraftIds ||
-            draft.targetKey != submissionTransport.configuredScope()?.draftTargetKey()
-        ) {
-            return
+    fun cancelOutgoingDraft(id: String) {
+        val configuredTarget = submissionTransport.configuredScope()?.draftTargetKey() ?: return
+        val draft =
+            _uiState.value.outgoingDrafts.firstOrNull { it.id == id }
+                ?: activePromptIntents[id]
+                ?: return
+        if (draft.targetKey != configuredTarget) return
+        if (id in wireAttemptedDraftIds) return
+        val runningDispatch = activeDispatchJobs.remove(id)
+        if (draft.state == DraftState.UNKNOWN && id in _uiState.value.activeDraftIds) return
+        canceledDraftIds.add(id)
+        notSentBlockedScopes.remove(id)
+        queueClaims.remove(id)
+        runningDispatch?.cancel()
+        val pendingMessage = _uiState.value.messages.firstOrNull { it.pendingDraftId == id }
+        if (pendingMessage != null) {
+            forgetUnsentAuthority(id, pendingMessage.id, sessionGeneration, retireProvisional = true)
+            _uiState.update { state ->
+                val remaining = state.messages.filterNot { row -> row.id == pendingMessage.id }
+                state.copy(
+                    messages = remaining,
+                    isAgentTyping = if (hasObservedActiveResponse) state.isAgentTyping else false,
+                )
+            }
+            if (!hasObservedActiveResponse) {
+                pendingAdmission = null
+                admissionUnproven = false
+                queueExecutionIdle = true
+                _streamingState.update { it.copy(turnEnded = true) }
+            }
         }
         activePromptIntents[id] = draft
-        _uiState.update { it.copy(activeDraftIds = it.activeDraftIds + id) }
+        _uiState.update {
+            it.copy(
+                activeDraftIds = it.activeDraftIds + id,
+                outgoingDrafts = it.outgoingDrafts.filterNot { row -> row.id == id },
+            )
+        }
         viewModelScope.launch {
             try {
                 withContext(ioDispatcher) { draftStore.delete(draft.scope, id) }
@@ -4660,9 +4726,16 @@ class ChatViewModel(
                 draftOperationErrors[id] = draft.targetKey
                 _uiState.update { it.copy(draftStorageError = true) }
             } finally {
+                canceledDraftIds.remove(id)
                 finishDraftAttempt(id)
+                drainOutgoingQueue()
             }
         }
+    }
+
+    fun discardDraft(id: String) {
+        if (id in _uiState.value.activeDraftIds && !activeDispatchJobs.containsKey(id)) return
+        cancelOutgoingDraft(id)
     }
 
     /** Snapshot one URI to private cache while enforcing the outbound frame limit. */

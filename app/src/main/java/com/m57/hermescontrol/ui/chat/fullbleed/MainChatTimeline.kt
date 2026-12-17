@@ -52,7 +52,9 @@ import androidx.lifecycle.compose.currentStateAsState
 import com.m57.hermescontrol.R
 import com.m57.hermescontrol.botscreen.BotScreenOperationCard
 import com.m57.hermescontrol.data.model.Attachment
+import com.m57.hermescontrol.domain.hermes.DraftState
 import com.m57.hermescontrol.theme.LocalChatFontScale
+import com.m57.hermescontrol.ui.chat.CareerDataReferencePrompt
 import com.m57.hermescontrol.ui.chat.ChatBubble
 import com.m57.hermescontrol.ui.chat.ChatMessage
 import com.m57.hermescontrol.ui.chat.ChatSearchState
@@ -65,6 +67,7 @@ import com.m57.hermescontrol.ui.chat.MessageRole
 import com.m57.hermescontrol.ui.chat.SPECIALIST_SETUP_REVIEW
 import com.m57.hermescontrol.ui.chat.SpecialistChatState
 import com.m57.hermescontrol.ui.chat.StreamingState
+import com.m57.hermescontrol.ui.chat.UserMessageDeliveryStatus
 import com.m57.hermescontrol.ui.chat.awaitsUserInput
 import com.m57.hermescontrol.ui.chat.brainstorm.BrainstormCard
 import com.m57.hermescontrol.ui.chat.components.ChatScrollController
@@ -131,13 +134,23 @@ internal fun MainChatTimeline(
                     it.role == MessageRole.ASSISTANT && it.isMainChatSearchable() && it.id in active.messageIds
                 }
         }
+    val hasPendingSendBubble = remember(messages) { messages.any { it.pendingDraftId != null } }
     val canWait =
-        state.isAgentTyping && state.isConnected && !state.responseStatusUnknown && !awaitingInput && !activeHasText
+        state.isAgentTyping && state.isConnected && !state.responseStatusUnknown && !awaitingInput && !activeHasText &&
+            !hasPendingSendBubble
     val waiting by remember(streaming, canWait, specialistWaiting) {
         derivedStateOf(structuralEqualityPolicy()) {
             specialistWaiting || (canWait && !streaming.value.turnEnded && streaming.value.sealedOrphanIds.isEmpty())
         }
     }
+    val activeMessageDraftIds = remember(messages) { messages.mapNotNull { it.pendingDraftId }.toSet() }
+    val draftById = remember(state.outgoingDrafts) { state.outgoingDrafts.associateBy { it.id } }
+    val pendingDraftRows =
+        remember(state.outgoingDrafts, state.currentSessionId, activeMessageDraftIds) {
+            state.outgoingDrafts
+                .filter { it.id !in activeMessageDraftIds && it.savedSessionId == state.currentSessionId }
+                .asReversed()
+        }
     val rows =
         remember(
             scope,
@@ -168,18 +181,23 @@ internal fun MainChatTimeline(
             clarify?.takeIf { it.ref == null && messages.none { message -> message.clarifyInfo == it } }
         }
     val quotedSources = remember(rows) { rows.resolveQuotedReplySources() }
-    val messageCount = remember(rows) { rows.count { it.message != null && !it.live } }
+    val messageCount = remember(rows, pendingDraftRows) {
+        rows.count { it.message != null && !it.live } + pendingDraftRows.size
+    }
     val hasSpecialistFooter = specialistFooter != null
     val vaultPrompt = state.vaultPrompt
     val vaultKey = vaultPrompt?.request?.id?.let { "vault-prompt:$it" }
     var vaultSheetOpen by remember(vaultPrompt?.scope, vaultPrompt?.request) { mutableStateOf(false) }
     val clarifyIndex = if (vaultKey == null) 0 else 1
-    val leadingRows = clarifyIndex + (if (pendingClarify != null) 1 else 0) + (if (hasSpecialistFooter) 1 else 0)
+    val specialistFooterIndex = clarifyIndex + (if (pendingClarify != null) 1 else 0)
+    val pendingDraftStartIndex = specialistFooterIndex + (if (hasSpecialistFooter) 1 else 0)
+    val leadingRows = pendingDraftStartIndex + pendingDraftRows.size
     val latestKey =
         when {
             vaultKey != null -> vaultKey
             pendingClarify != null -> PENDING_CLARIFY_KEY
             hasSpecialistFooter -> SPECIALIST_SETTINGS_KEY
+            pendingDraftRows.isNotEmpty() -> "pending-draft-${pendingDraftRows.first().id}"
             else -> rows.firstOrNull()?.key
         }
     SideEffect {
@@ -187,14 +205,27 @@ internal fun MainChatTimeline(
             when {
                 key == vaultKey -> 0
                 key == PENDING_CLARIFY_KEY && pendingClarify != null -> clarifyIndex
-                key == SPECIALIST_SETTINGS_KEY && hasSpecialistFooter -> leadingRows - 1
+                key == SPECIALIST_SETTINGS_KEY && hasSpecialistFooter -> specialistFooterIndex
+                key.startsWith("pending-draft-") -> {
+                    val draftId = key.removePrefix("pending-draft-")
+                    pendingDraftRows
+                        .indexOfFirst { it.id == draftId }
+                        .takeIf { it >= 0 }
+                        ?.plus(pendingDraftStartIndex)
+                }
                 else -> rows.indexOfFirst { it.key == key }.takeIf { it >= 0 }?.plus(leadingRows)
             }
         }
     }
-    LaunchedEffect(scrollController, rows, pendingClarify, specialistCardsState, vaultKey) {
+    LaunchedEffect(scrollController, rows, pendingDraftRows, pendingClarify, specialistCardsState, vaultKey) {
         scrollController.onTailChanged(
-            listOf(rows.firstOrNull()?.key, pendingClarify, specialistCardsState, vaultKey),
+            listOf(
+                rows.firstOrNull()?.key,
+                pendingDraftRows.firstOrNull()?.id,
+                pendingClarify,
+                specialistCardsState,
+                vaultKey,
+            ),
             messageCount,
         )
     }
@@ -270,6 +301,48 @@ internal fun MainChatTimeline(
             if (specialistFooter != null) {
                 item(key = SPECIALIST_SETTINGS_KEY) { specialistFooter() }
             }
+            items(pendingDraftRows, key = { "pending-draft-${it.id}" }, contentType = { "pending_draft" }) { draft ->
+                val displayed = remember(draft.text) { CareerDataReferencePrompt.project(draft.text) }
+                val draftMessage =
+                    remember(draft.id, draft.text, draft.attachments, draft.createdAt) {
+                        ChatMessage(
+                            id = "pending-draft-${draft.id}",
+                            role = MessageRole.USER,
+                            content = displayed.text,
+                            companyDataRefs = displayed.companyDataRefs,
+                            timestamp = draft.createdAt,
+                            attachments = draft.attachments.takeIf { it.isNotEmpty() },
+                            pendingDraftId = draft.id,
+                        )
+                    }
+                val deliveryStatus =
+                    when {
+                        draft.id in state.activeDraftIds || draft.state == DraftState.QUEUED ->
+                            UserMessageDeliveryStatus.SENDING
+                        draft.state == DraftState.UNKNOWN -> UserMessageDeliveryStatus.UNKNOWN
+                        else -> UserMessageDeliveryStatus.DRAFT
+                    }
+                ChatBubble(
+                    message = draftMessage,
+                    onOpenAttachment = viewModel::openAttachment,
+                    onSaveAttachment = onSaveAttachment,
+                    savingAttachmentPath = savingAttachmentPath,
+                    openingAttachmentPath = openingAttachmentPath,
+                    canSaveAttachment = false,
+                    onImageClick = onImageClick,
+                    showTimestamp = false,
+                    personalStyle = true,
+                    deliveryStatus = deliveryStatus,
+                    deliveryDraftId = draft.id,
+                    onCancelSend = { viewModel.cancelOutgoingDraft(draft.id) },
+                    onRetrySend =
+                        if (deliveryStatus == UserMessageDeliveryStatus.DRAFT) {
+                            { viewModel.queueDraft(draft.id) }
+                        } else {
+                            null
+                        },
+                )
+            }
             items(rows, key = { it.key }, contentType = { it.message?.role }) { row ->
                 val message =
                     if (row.live) {
@@ -313,6 +386,17 @@ internal fun MainChatTimeline(
                                 MessageRole.ASSISTANT -> agentDisplayName
                                 else -> null
                             }
+                        val pendingDraftId = message.pendingDraftId
+                        val linkedDraft = pendingDraftId?.let { draftById[it] }
+                        val deliveryStatus =
+                            when {
+                                pendingDraftId == null -> UserMessageDeliveryStatus.SENT
+                                pendingDraftId in state.activeDraftIds -> UserMessageDeliveryStatus.SENDING
+                                linkedDraft?.state == DraftState.QUEUED -> UserMessageDeliveryStatus.SENDING
+                                linkedDraft?.state == DraftState.UNKNOWN -> UserMessageDeliveryStatus.UNKNOWN
+                                linkedDraft?.state == DraftState.DRAFT -> UserMessageDeliveryStatus.DRAFT
+                                else -> UserMessageDeliveryStatus.SENT
+                            }
                         ChatBubble(
                             message = message,
                             searchQuery = query,
@@ -329,6 +413,20 @@ internal fun MainChatTimeline(
                             onOpenQuotedMessage =
                                 sourceIndex?.let { index ->
                                     { scrollController.scrollToItem(index + leadingRows, offset = 0) }
+                                },
+                            deliveryStatus = deliveryStatus,
+                            deliveryDraftId = pendingDraftId,
+                            onCancelSend =
+                                if (deliveryStatus != UserMessageDeliveryStatus.SENT && pendingDraftId != null) {
+                                    { viewModel.cancelOutgoingDraft(pendingDraftId) }
+                                } else {
+                                    null
+                                },
+                            onRetrySend =
+                                if (deliveryStatus == UserMessageDeliveryStatus.DRAFT && pendingDraftId != null) {
+                                    { viewModel.queueDraft(pendingDraftId) }
+                                } else {
+                                    null
                                 },
                         )
                     }

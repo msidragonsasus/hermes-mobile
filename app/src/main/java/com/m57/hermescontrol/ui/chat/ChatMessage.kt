@@ -103,6 +103,8 @@ data class ChatMessage(
     /** Fresh REST display authority; only its selected body/hidden marker is cached. */
     val hasServerDisplayProjection: Boolean = false,
     val companyDataRefs: List<CareerChatDataReference> = emptyList(),
+    /** Non-null while this optimistic user bubble belongs to an in-flight outgoing queue item. */
+    val pendingDraftId: String? = null,
 )
 
 /** Project only observed source text into the existing body column; never recover stale prose. */

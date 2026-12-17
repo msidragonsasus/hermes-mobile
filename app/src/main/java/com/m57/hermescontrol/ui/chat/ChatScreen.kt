@@ -552,7 +552,7 @@ fun ChatScreen(
                         }
                     },
                     onMicTap = dictation.toggle,
-                    queueOnSend = !setupComposer && (state.responseStatusUnknown || !state.isConnected),
+                    queueOnSend = false,
                     allowOfflineQueue = !setupComposer,
                     attachmentsEnabled = !setupComposer,
                     microphoneEnabled = !setupComposer,
@@ -561,7 +561,7 @@ fun ChatScreen(
                     showCommandSuggestions = !setupComposer,
                     showSendWhenEmpty = setupComposer,
                     collapseDraftWhenImeCloses = true,
-                    inputEnabled = if (setupComposer) specialist?.turnMode != null else state.isConnected,
+                    inputEnabled = if (setupComposer) specialist?.turnMode != null else true,
                     sendEnabled = !setupComposer || canSendSetup,
                     replyQuote = replyQuote,
                     onCancelReply = { replyQuote = null },
@@ -671,25 +671,13 @@ fun ChatScreen(
                 }
             }
 
-            val recoverableDrafts =
-                remember(isMainProfile, state.outgoingDrafts, state.activeDraftIds) {
-                    if (isMainProfile) {
-                        state.outgoingDrafts.filterNot {
-                            it.id in state.activeDraftIds
-                        }
-                    } else {
-                        state.outgoingDrafts
-                    }
-                }
-            com.m57.hermescontrol.ui.chat.components.OutgoingDraftPanel(
-                drafts = recoverableDrafts,
-                activeIds = state.activeDraftIds,
-                storageError = state.draftStorageError,
-                onRestore = viewModel::restoreDraft,
-                onOpenConversation = viewModel::openDraftConversation,
-                onDiscard = viewModel::discardDraft,
-                onQueue = viewModel::queueDraft,
-            )
+            if (state.draftStorageError) {
+                InlineNotice(
+                    text = stringResource(R.string.draft_storage_unavailable),
+                    tone = NoticeTone.Error,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
 
             if (setupUnsupported && activeProfileName != "default" && activeAgent?.isSetupIncomplete == true) {
                 InlineNotice(
